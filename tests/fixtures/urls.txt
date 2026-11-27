@@ -1,0 +1,9 @@
+# my reading list (comments and blank lines are ignored)
+https://example.com/a?utm_campaign=x
+
+  https://Example.com/a/
+See this: https://en.wikipedia.org/wiki/Python_(programming_language). Great read.
+- [The Rust book](https://doc.rust-lang.org/book/)
+not a url at all
+www.example.net/page
+mailto:someone@example.com

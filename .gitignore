@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+# The venv lives outside the repo (UV_PROJECT_ENVIRONMENT); never commit one if it appears.
+.venv/
+
+# Local config and secrets
+.env
+.claude/settings.local.json
+
+# Real user exports are private: only the README is tracked.
+samples/**
+!samples/README.md

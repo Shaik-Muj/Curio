@@ -1,0 +1,39 @@
+"""Append-only event log (docs/SPEC.md §4, events)."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from enum import StrEnum
+from typing import Any
+
+from sqlalchemy import insert
+from sqlalchemy.orm import Session
+
+from backlog_brain.models import Event
+
+
+class EventType(StrEnum):
+    CAPTURED = "captured"
+    RECAPTURED = "recaptured"
+    SOURCE_UPDATED = "source_updated"
+    IMPORT_RUN = "import_run"
+
+
+def record_event(
+    session: Session,
+    event_type: str,
+    *,
+    actor: str,
+    item_id: int | None = None,
+    entity_id: int | None = None,
+    payload: Mapping[str, Any] | None = None,
+) -> None:
+    session.execute(
+        insert(Event).values(
+            type=str(event_type),
+            actor=actor,
+            item_id=item_id,
+            entity_id=entity_id,
+            payload=dict(payload or {}),
+        )
+    )

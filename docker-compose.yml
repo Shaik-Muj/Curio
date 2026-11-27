@@ -1,0 +1,23 @@
+name: backlog-brain
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-backlog}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-backlog}
+      POSTGRES_DB: ${POSTGRES_DB:-backlog}
+    ports:
+      # localhost only; 5433 because 5432 is used by a local PostgreSQL service on this machine
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+volumes:
+  pgdata:

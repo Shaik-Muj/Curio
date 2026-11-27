@@ -1,0 +1,5 @@
+Tweet URL,Tweet Text,Bookmarked At,Note
+https://twitter.com/alice/status/1111111111111111111?s=20,"A thread about agents, with commas",2024-05-01T10:00:00Z,
+https://x.com/Bob/status/2222222222222222222/photo/1,Pictures!,2024-05-02T11:00:00Z,check this
+https://x.com/alice/status/1111111111111111111,Same tweet again,2024-04-01T00:00:00Z,
+,missing url row,,

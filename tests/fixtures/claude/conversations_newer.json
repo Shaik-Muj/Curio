@@ -1,0 +1,71 @@
+[
+  {
+    "uuid": "11111111-1111-4111-8111-111111111111",
+    "name": "Postgres job queues (SKIP LOCKED)",
+    "summary": "",
+    "created_at": "2026-11-01T10:00:00.000000Z",
+    "updated_at": "2026-11-02T09:00:00.000000Z",
+    "account": {"uuid": "aaaaaaaa-0000-4000-8000-000000000000"},
+    "chat_messages": [
+      {
+        "uuid": "a1", "sender": "human", "text": "How do I build a job queue on Postgres?",
+        "content": [{"type": "text", "text": "How do I build a job queue on Postgres?"}],
+        "created_at": "2026-11-01T10:00:00.000000Z", "updated_at": "2026-11-01T10:00:00.000000Z",
+        "attachments": [], "files": [], "parent_message_uuid": "00000000-0000-4000-8000-000000000000"
+      },
+      {
+        "uuid": "a2", "sender": "assistant", "text": "Use SELECT ... FOR UPDATE SKIP LOCKED.",
+        "content": [{"type": "text", "text": "Use SELECT ... FOR UPDATE SKIP LOCKED."}],
+        "created_at": "2026-11-01T10:01:00.000000Z", "updated_at": "2026-11-01T10:01:00.000000Z",
+        "attachments": [], "files": [], "parent_message_uuid": "a1"
+      },
+      {
+        "uuid": "a3", "sender": "human", "text": "What about retries?",
+        "content": [{"type": "text", "text": "What about retries?"}],
+        "created_at": "2026-11-02T08:59:00.000000Z", "updated_at": "2026-11-02T08:59:00.000000Z",
+        "attachments": [], "files": [], "parent_message_uuid": "a2"
+      },
+      {
+        "uuid": "a4", "sender": "assistant", "text": "Exponential backoff.",
+        "content": [{"type": "text", "text": "Exponential backoff."}],
+        "created_at": "2026-11-02T09:00:00.000000Z", "updated_at": "2026-11-02T09:00:00.000000Z",
+        "attachments": [], "files": [], "parent_message_uuid": "a3"
+      }
+    ]
+  },
+  {
+    "uuid": "22222222-2222-4222-8222-222222222222",
+    "name": "",
+    "summary": "",
+    "created_at": "2026-11-02T08:00:00.000000Z",
+    "updated_at": "2026-11-02T08:01:00.000000Z",
+    "account": {"uuid": "aaaaaaaa-0000-4000-8000-000000000000"},
+    "chat_messages": [
+      {
+        "uuid": "b1", "sender": "human",
+        "text": "I'm comparing pgvector, Qdrant and Weaviate for a small personal knowledge base — which one is simplest to run locally?",
+        "content": [{"type": "text", "text": "I'm comparing pgvector, Qdrant and Weaviate for a small personal knowledge base — which one is simplest to run locally?", "citations": []}],
+        "created_at": "2026-11-02T08:00:00.000000Z", "updated_at": "2026-11-02T08:00:00.000000Z",
+        "attachments": [], "files": [], "parent_message_uuid": "00000000-0000-4000-8000-000000000000"
+      },
+      {
+        "uuid": "b2", "sender": "assistant", "text": "pgvector, if you already run Postgres.",
+        "content": [{"type": "text", "text": "pgvector, if you already run Postgres.", "citations": []}],
+        "created_at": "2026-11-02T08:01:00.000000Z", "updated_at": "2026-11-02T08:01:00.000000Z",
+        "attachments": [], "files": [], "parent_message_uuid": "b1"
+      }
+    ]
+  },
+  {
+    "uuid": "66666666-6666-4666-8666-666666666666",
+    "name": "A new chat",
+    "summary": "",
+    "created_at": "2026-11-05T07:00:00.000000Z",
+    "updated_at": "2026-11-05T07:01:00.000000Z",
+    "account": {"uuid": "aaaaaaaa-0000-4000-8000-000000000000"},
+    "chat_messages": [
+      {"uuid": "f1", "sender": "human", "text": "Hi", "content": [{"type": "text", "text": "Hi"}], "created_at": "2026-11-05T07:00:00.000000Z", "updated_at": "2026-11-05T07:00:00.000000Z", "attachments": [], "files": [], "parent_message_uuid": "00000000-0000-4000-8000-000000000000"},
+      {"uuid": "f2", "sender": "assistant", "text": "Hello", "content": [{"type": "text", "text": "Hello"}], "created_at": "2026-11-05T07:01:00.000000Z", "updated_at": "2026-11-05T07:01:00.000000Z", "attachments": [], "files": [], "parent_message_uuid": "f1"}
+    ]
+  }
+]

@@ -1,0 +1,111 @@
+[
+  {
+    "uuid": "11111111-1111-4111-8111-111111111111",
+    "name": "Postgres job queues",
+    "summary": "",
+    "created_at": "2026-11-01T10:00:00.000000Z",
+    "updated_at": "2026-11-01T10:05:00.000000Z",
+    "account": {"uuid": "aaaaaaaa-0000-4000-8000-000000000000"},
+    "chat_messages": [
+      {
+        "uuid": "a1", "sender": "human", "text": "How do I build a job queue on Postgres?",
+        "content": [{"type": "text", "text": "How do I build a job queue on Postgres?", "start_timestamp": null, "stop_timestamp": null, "flags": null, "citations": []}],
+        "created_at": "2026-11-01T10:00:00.000000Z", "updated_at": "2026-11-01T10:00:00.000000Z",
+        "attachments": [], "files": [], "parent_message_uuid": "00000000-0000-4000-8000-000000000000"
+      },
+      {
+        "uuid": "a2", "sender": "assistant", "text": "Use SELECT ... FOR UPDATE SKIP LOCKED.\n\nDone.",
+        "content": [
+          {"type": "injected_prompt_block", "prompt": "The current date is 2026-11-01.", "injection_source": "date_note", "initial_turn_only": true, "skip_on_truncated_continuation": false},
+          {"type": "thinking", "thinking": "", "summaries": [{"summary": "Considering locking strategies"}], "cut_off": false, "truncated": false, "hidden": false, "thinking_hidden": true, "alternative_display_type": null, "signature": null},
+          {"type": "tool_use", "id": "toolu_01", "name": "Bash", "input": {"command": "psql -c 'select 1'", "description": "check db"}, "integration_name": "Claude Code"},
+          {"type": "tool_result", "tool_use_id": "toolu_01", "name": "Bash", "content": [{"type": "text", "text": "SECRET_TOKEN=must-not-appear"}], "is_error": false, "integration_name": "Claude Code"},
+          {"type": "tool_use", "id": "toolu_02", "name": "Read", "input": {"file_path": "/tmp/queue.py"}},
+          {"type": "tool_result", "tool_use_id": "toolu_02", "name": "Read", "content": [{"type": "text", "text": "file contents must not appear"}], "is_error": false},
+          {"type": "tool_use", "id": "toolu_03", "name": "mcp__widgets__message_compose_v1", "input": {"kind": "other"}},
+          {"type": "tool_result", "tool_use_id": "toolu_03", "name": "mcp__widgets__message_compose_v1", "content": [], "is_error": false},
+          {"type": "text", "text": "Use SELECT ... FOR UPDATE SKIP LOCKED.", "citations": []},
+          {"type": "tool_use", "id": "toolu_04", "name": "Bash", "input": {"command": "ls"}},
+          {"type": "tool_result", "tool_use_id": "toolu_04", "name": "Bash", "content": [], "is_error": false},
+          {"type": "text", "text": "Done.", "citations": []},
+          {"type": "image", "file_uuid": "f0000000-0000-4000-8000-000000000001", "source": null}
+        ],
+        "created_at": "2026-11-01T10:01:00.000000Z", "updated_at": "2026-11-01T10:01:00.000000Z",
+        "attachments": [], "files": [{"file_uuid": "f0000000-0000-4000-8000-000000000001", "file_name": "diagram.png"}],
+        "parent_message_uuid": "a1"
+      }
+    ]
+  },
+  {
+    "uuid": "22222222-2222-4222-8222-222222222222",
+    "name": "",
+    "summary": "",
+    "created_at": "2026-11-02T08:00:00.000000Z",
+    "updated_at": "2026-11-02T08:01:00.000000Z",
+    "account": {"uuid": "aaaaaaaa-0000-4000-8000-000000000000"},
+    "chat_messages": [
+      {
+        "uuid": "b1", "sender": "human",
+        "text": "I'm comparing pgvector, Qdrant and Weaviate for a small personal knowledge base — which one is simplest to run locally?",
+        "content": [{"type": "text", "text": "I'm comparing pgvector, Qdrant and Weaviate for a small personal knowledge base — which one is simplest to run locally?", "citations": []}],
+        "created_at": "2026-11-02T08:00:00.000000Z", "updated_at": "2026-11-02T08:00:00.000000Z",
+        "attachments": [], "files": [], "parent_message_uuid": "00000000-0000-4000-8000-000000000000"
+      },
+      {
+        "uuid": "b2", "sender": "assistant", "text": "pgvector, if you already run Postgres.",
+        "content": [{"type": "text", "text": "pgvector, if you already run Postgres.", "citations": []}],
+        "created_at": "2026-11-02T08:01:00.000000Z", "updated_at": "2026-11-02T08:01:00.000000Z",
+        "attachments": [], "files": [], "parent_message_uuid": "b1"
+      }
+    ]
+  },
+  {
+    "uuid": "33333333-3333-4333-8333-333333333333",
+    "name": "",
+    "summary": "",
+    "created_at": "2026-11-03T12:00:00.000000Z",
+    "updated_at": "2026-11-03T12:00:00.000000Z",
+    "account": {"uuid": "aaaaaaaa-0000-4000-8000-000000000000"},
+    "chat_messages": [
+      {
+        "uuid": "c1", "sender": "human", "text": "",
+        "content": [{"type": "text", "text": "", "citations": []}],
+        "created_at": "2026-11-03T12:00:00.000000Z", "updated_at": "2026-11-03T12:00:00.000000Z",
+        "attachments": [], "files": [], "parent_message_uuid": "00000000-0000-4000-8000-000000000000"
+      },
+      {
+        "uuid": "c2", "sender": "assistant", "text": "", "content": [],
+        "created_at": "2026-11-03T12:00:01.000000Z", "updated_at": "2026-11-03T12:00:01.000000Z",
+        "attachments": [], "files": [], "parent_message_uuid": "c1"
+      }
+    ]
+  },
+  {
+    "uuid": "44444444-4444-4444-8444-444444444444",
+    "name": "Branching chat",
+    "summary": "",
+    "created_at": "2026-11-04T09:00:00.000000Z",
+    "updated_at": "2026-11-04T09:11:00.000000Z",
+    "account": {"uuid": "aaaaaaaa-0000-4000-8000-000000000000"},
+    "chat_messages": [
+      {"uuid": "d1", "sender": "human", "text": "Question one", "content": [{"type": "text", "text": "Question one"}], "created_at": "2026-11-04T09:00:00.000000Z", "updated_at": "2026-11-04T09:00:00.000000Z", "attachments": [], "files": [], "parent_message_uuid": "00000000-0000-4000-8000-000000000000"},
+      {"uuid": "d2", "sender": "assistant", "text": "Answer one", "content": [{"type": "text", "text": "Answer one"}], "created_at": "2026-11-04T09:01:00.000000Z", "updated_at": "2026-11-04T09:01:00.000000Z", "attachments": [], "files": [], "parent_message_uuid": "d1"},
+      {"uuid": "d3", "sender": "human", "text": "First follow-up (abandoned edit)", "content": [{"type": "text", "text": "First follow-up (abandoned edit)"}], "created_at": "2026-11-04T09:02:00.000000Z", "updated_at": "2026-11-04T09:02:00.000000Z", "attachments": [], "files": [], "parent_message_uuid": "d2"},
+      {"uuid": "d4", "sender": "assistant", "text": "Answer to the abandoned edit", "content": [{"type": "text", "text": "Answer to the abandoned edit"}], "created_at": "2026-11-04T09:03:00.000000Z", "updated_at": "2026-11-04T09:03:00.000000Z", "attachments": [], "files": [], "parent_message_uuid": "d3"},
+      {"uuid": "d5", "sender": "human", "text": "Second follow-up (current)", "content": [{"type": "text", "text": "Second follow-up (current)"}], "created_at": "2026-11-04T09:10:00.000000Z", "updated_at": "2026-11-04T09:10:00.000000Z", "attachments": [], "files": [], "parent_message_uuid": "d2"},
+      {"uuid": "d6", "sender": "assistant", "text": "Answer to the current follow-up", "content": [{"type": "text", "text": "Answer to the current follow-up"}], "created_at": "2026-11-04T09:11:00.000000Z", "updated_at": "2026-11-04T09:11:00.000000Z", "attachments": [], "files": [], "parent_message_uuid": "d5"}
+    ]
+  },
+  {
+    "uuid": "55555555-5555-4555-8555-555555555555",
+    "name": "Old-style export",
+    "created_at": "2024-05-01T10:00:00.000000+00:00",
+    "updated_at": "2024-05-01T10:02:00.000000+00:00",
+    "account": {"uuid": "aaaaaaaa-0000-4000-8000-000000000000"},
+    "chat_messages": [
+      {"uuid": "e2", "sender": "assistant", "text": "Old answer", "created_at": "2024-05-01T10:01:00.000000+00:00", "updated_at": "2024-05-01T10:01:00.000000+00:00", "attachments": [], "files": []},
+      {"uuid": "e1", "sender": "human", "text": "Old question", "created_at": "2024-05-01T10:00:00.000000+00:00", "updated_at": "2024-05-01T10:00:00.000000+00:00", "attachments": [{"file_name": "notes.txt", "file_size": 13, "file_type": "txt", "extracted_content": "private notes"}], "files": []}
+    ]
+  },
+  {"name": "conversation without a uuid", "chat_messages": []}
+]
