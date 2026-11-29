@@ -8,13 +8,18 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "alembic>=1.20.1",
+    "anthropic>=2.14.0",
     "fastapi>=0.165.0",
+    "httpx2>=2.16.2",
     "pgvector>=0.5.1",
     "psycopg[binary]>=3.3.9",
     "pydantic-settings>=2.16.3",
+    "sentence-transformers>=6.3.0",
     "sqlalchemy>=2.1.9",
+    "trafilatura>=2.4.0",
     "typer>=0.29.2",
     "uvicorn>=0.54.0",
+    "youtube-transcript-api>=1.2.5",
 ]
 
 [project.scripts]
@@ -26,7 +31,6 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
-    "httpx2>=2.16.2",
     "pytest>=9.2.0",
     "ruff>=0.17.6",
 ]

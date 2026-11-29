@@ -9,7 +9,7 @@ from sqlalchemy import pool
 
 from backlog_brain.config import get_settings
 from backlog_brain.db import make_engine
-from backlog_brain.models import Base
+from backlog_brain.models import Base, include_in_autogenerate
 
 config = context.config
 
@@ -37,7 +37,11 @@ def run_migrations_offline() -> None:
 def run_migrations_online() -> None:
     engine = make_engine(_database_url(), poolclass=pool.NullPool)
     with engine.connect() as connection:
-        context.configure(connection=connection, target_metadata=target_metadata)
+        context.configure(
+            connection=connection,
+            target_metadata=target_metadata,
+            include_object=include_in_autogenerate,
+        )
         with context.begin_transaction():
             context.run_migrations()
     engine.dispose()

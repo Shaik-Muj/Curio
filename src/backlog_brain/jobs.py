@@ -105,24 +105,75 @@ def complete(session: Session, job_id: int) -> None:
     )
 
 
-def fail(session: Session, job_id: int, error: str) -> str | None:
-    """Record a failure: re-queue with exponential backoff, or mark `failed` when out of attempts.
-
-    Returns the job's new status (None if the job was not running).
+def fail(session: Session, job_id: int, error: str, *, permanent: bool = False) -> str | None:
+    """Record a failure: re-queue with exponential backoff, or mark `failed` when out of attempts
+    (or immediately, when `permanent`). Returns the new status (None if the job wasn't running).
     """
     return session.scalar(
         text(
             """
             UPDATE jobs SET
-                status = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'queued' END,
-                run_after = CASE WHEN attempts >= max_attempts THEN run_after
+                status = CASE WHEN :permanent OR attempts >= max_attempts
+                    THEN 'failed' ELSE 'queued' END,
+                run_after = CASE WHEN :permanent OR attempts >= max_attempts THEN run_after
                     ELSE now() + make_interval(secs => LEAST(3600, 30 * power(2, attempts - 1)))
                     END,
-                finished_at = CASE WHEN attempts >= max_attempts THEN now() ELSE NULL END,
+                finished_at = CASE WHEN :permanent OR attempts >= max_attempts
+                    THEN now() ELSE NULL END,
                 last_error = :error, locked_at = NULL, locked_by = NULL, updated_at = now()
             WHERE id = :id AND status = 'running'
             RETURNING status
             """
         ),
-        {"id": job_id, "error": error[:10_000]},
+        {"id": job_id, "error": error[:10_000], "permanent": permanent},
     )
+
+
+def release(session: Session, job_id: int) -> None:
+    """Hand a claimed job back untouched (the attempt doesn't count), e.g. when the worker must
+    stop because of bad credentials."""
+    session.execute(
+        text(
+            "UPDATE jobs SET status = 'queued', attempts = GREATEST(attempts - 1, 0), "
+            "locked_at = NULL, locked_by = NULL, updated_at = now() "
+            "WHERE id = :id AND status = 'running'"
+        ),
+        {"id": job_id},
+    )
+
+
+def requeue_stale(session: Session, older_than_seconds: int = 900) -> int:
+    """Jobs left `running` by a worker that died get queued again. Returns how many."""
+    rows = session.execute(
+        text(
+            "UPDATE jobs SET status = 'queued', locked_at = NULL, locked_by = NULL, "
+            "updated_at = now() WHERE status = 'running' "
+            "AND locked_at < now() - make_interval(secs => :age) RETURNING id"
+        ),
+        {"age": older_than_seconds},
+    ).all()
+    return len(rows)
+
+
+def retry_failed(session: Session, kind: str) -> int:
+    """Queue failed jobs again with a fresh attempt budget: the newest failed job per dedupe key,
+    and only where no queued/running job with that key exists. Returns how many."""
+    rows = session.execute(
+        text(
+            """
+            UPDATE jobs SET status = 'queued', attempts = 0, run_after = now(),
+                locked_at = NULL, locked_by = NULL, finished_at = NULL, updated_at = now()
+            WHERE id IN (
+                SELECT DISTINCT ON (f.dedupe_key) f.id FROM jobs f
+                WHERE f.status = 'failed' AND f.kind = :kind
+                  AND NOT EXISTS (
+                      SELECT 1 FROM jobs a WHERE a.dedupe_key = f.dedupe_key
+                        AND a.status IN ('queued', 'running'))
+                ORDER BY f.dedupe_key, f.id DESC
+            )
+            RETURNING id
+            """
+        ),
+        {"kind": kind},
+    ).all()
+    return len(rows)

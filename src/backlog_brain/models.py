@@ -70,6 +70,14 @@ def _one_of(column: str, values: Iterable[str]) -> str:
 TZ = DateTime(timezone=True)
 
 
+def include_in_autogenerate(obj: Any, name: str | None, type_: str, *_: Any) -> bool:
+    """Alembic `include_object` hook. Per-model ANN indexes on embeddings (e.g.
+    ix_embeddings_bge_small_hnsw) are expression indexes that exist only in migrations."""
+    return not (
+        type_ == "index" and name and name.startswith("ix_embeddings_") and name.endswith("_hnsw")
+    )
+
+
 class Base(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING_CONVENTION)
 
@@ -118,7 +126,12 @@ class Item(Base):
     status: Mapped[str] = mapped_column(
         Text, server_default=text(repr(str(ItemStatus.SAVED))), index=True
     )
-    why_saved: Mapped[str | None] = mapped_column(Text)
+    why_saved: Mapped[str | None] = mapped_column(Text)  # the user's own note, never AI-written
+    why_saved_guess: Mapped[str | None] = mapped_column(Text)  # Claude's guess (SPEC D25)
+    content_meta: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, server_default=text("'{}'::jsonb")
+    )  # what the fetcher learned (author, duration_seconds, final_url, ...)
+    enriched_at: Mapped[datetime | None] = mapped_column(TZ)
     entity_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("entities.id"), index=True)
     created_at: Mapped[datetime] = mapped_column(TZ, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(TZ, server_default=func.now(), onupdate=func.now())
@@ -142,6 +155,19 @@ class Embedding(Base):
     dim: Mapped[int] = mapped_column(Integer)
     vector: Mapped[Any] = mapped_column(Vector())
     content_hash: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(TZ, server_default=func.now())
+
+
+class LlmCache(Base):
+    """One row per distinct LLM request (SPEC §12): unchanged content + prompt isn't re-billed."""
+
+    __tablename__ = "llm_cache"
+
+    key: Mapped[str] = mapped_column(Text, primary_key=True)
+    model: Mapped[str] = mapped_column(Text)
+    response: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    input_tokens: Mapped[int | None] = mapped_column(Integer)
+    output_tokens: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(TZ, server_default=func.now())
 
 

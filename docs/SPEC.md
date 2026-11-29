@@ -1,7 +1,9 @@
 # backlog-brain: specification
 
-Status: **Phase 1 complete** (the Claude *projects* import is deferred, D21).
-Last updated 2026-11-23.
+Status: **Phase 1 complete** (Claude *projects* import deferred, D21). **Phase 2 (enrichment)
+complete and verified on real data**: the user's 4 Claude chats were enriched with
+claude-haiku-5-5 for about ₹0.15 in total (§12).
+Last updated 2026-11-29.
 
 This document captures the plan. Everything marked **(user)** came from the original brief or a
 direct answer. Everything marked **(default)** is a choice made while implementing that the user
@@ -38,7 +40,7 @@ weekly "what I learned" notes. The Phase 1 schema is designed for that future **
 | Database | Postgres 16 + pgvector via docker-compose (local now, cloud later). All config in `.env` |
 | ORM / migrations | SQLAlchemy 2 + Alembic |
 | Background jobs | Postgres `jobs` table claimed with `SELECT … FOR UPDATE SKIP LOCKED`. No Redis |
-| LLM (Phase 2+) | Anthropic SDK: `claude-haiku-5-5` for per-item summaries/tags, `claude-sonnet-5-5` for cluster briefs |
+| LLM (Phase 2+) | Anthropic SDK: `claude-haiku-5-5` for per-item summaries/tags; the cluster-brief model is open (D32) |
 | Embeddings (Phase 2+) | Local sentence-transformers `BAAI/bge-small-en-v1.5` (384-d), behind an interface so it is swappable |
 
 Implementation details **(default)**: sync SQLAlchemy with psycopg 3 (FastAPI runs sync endpoints
@@ -81,12 +83,15 @@ for an LLM librarian to reference than UUIDs)** and `timestamptz` columns (UTC).
 | canonical_url | text NOT NULL | output of `canonicalize(url)`; the dedupe key |
 | title | text NULL | |
 | saved_at | timestamptz NOT NULL | when the user saved it (source timestamp if known, else capture time) |
-| raw_content | text NULL | source-provided content (e.g. Claude chat transcript); fetched page text comes in Phase 2 |
-| summary | text NULL | Phase 2 (Haiku) |
-| tags | text[] NOT NULL DEFAULT '{}' | Phase 2 (Haiku); GIN-indexed |
-| est_minutes | integer NULL, CHECK ≥ 0 | Phase 2 |
+| raw_content | text NULL | source-provided content (Claude chat transcript), else the text the worker fetched (article text, video transcript, post text) |
+| summary | text NULL | Phase 2: Haiku's 3 lines, newline-separated |
+| tags | text[] NOT NULL DEFAULT '{}' | Phase 2: 3–6 lowercase hyphenated topic tags; GIN-indexed |
+| est_minutes | integer NULL, CHECK ≥ 0 | Phase 2: video length when known (D26), else Haiku's estimate; at least 1 |
 | status | text NOT NULL DEFAULT `saved`, CHECK in (`saved`,`triaged`,`consumed`,`archived`) | |
-| why_saved | text NULL | user's note |
+| why_saved | text NULL | the user's own note; never written by AI |
+| why_saved_guess | text NULL | Phase 2 (0002): Haiku's guess of why it was saved (D25) |
+| content_meta | jsonb NOT NULL DEFAULT '{}' | Phase 2 (0002): what the fetcher learned (fetcher, kind, ok, author, duration_seconds, final_url, chars, error, fetched_at) |
+| enriched_at | timestamptz NULL | Phase 2 (0002): last successful enrichment |
 | entity_id | bigint NOT NULL → entities | |
 | created_at / updated_at | timestamptz | row bookkeeping, distinct from saved_at |
 
@@ -117,8 +122,29 @@ Phase 1 rule **(user)**: 1 item = 1 entity, unless the canonical URL matches an 
 | content_hash | text NULL | **(default)** hash of the embedded text, so re-embedding is skipped when unchanged |
 | created_at | timestamptz | |
 
-UNIQUE (entity_id, model). The ANN index is added in Phase 2 as a per-model partial expression
-index, e.g. `USING hnsw ((vector::vector(384)) vector_cosine_ops) WHERE model = 'BAAI/bge-small-en-v1.5'`.
+UNIQUE (entity_id, model). ANN search uses a per-model partial expression index, created in
+migration 0002: `ix_embeddings_bge_small_hnsw USING hnsw ((vector::vector(384)) vector_cosine_ops)
+WHERE model = 'BAAI/bge-small-en-v1.5'`. A new embedding model gets its own index in a new
+migration. These indexes live only in migrations (Alembic's autogenerate and the schema test
+ignore them via `models.include_in_autogenerate`).
+
+What gets embedded (user): title + summary + the first `EMBED_CONTENT_CHARS` (2,000) characters
+of content, once per entity, normalized vectors. Re-embedding is skipped when `content_hash`
+matches.
+
+### llm_cache (Phase 2, migration 0002)
+
+| Column | Type | Notes |
+|---|---|---|
+| key | text PK | sha256 of model + params (effort, max_tokens) + both rendered prompts + the output schema |
+| model | text NOT NULL | |
+| response | jsonb NOT NULL | the validated structured answer |
+| input_tokens / output_tokens | int NULL | as billed on the original call |
+| created_at | timestamptz | |
+
+"Cache by content hash so re-runs don't re-bill" **(user)**: identical content with identical
+prompts is answered from this table; any change to content, prompt files, model or settings is a
+new key.
 
 ### clusters, cluster_members, briefs (user: tables only; logic in Phase 3)
 
@@ -151,7 +177,12 @@ Event types defined so far:
 | `recaptured` | an existing item was saved again via the API, or a re-import filled blank fields | url, changed (list of fields), note |
 | `source_updated` | a re-import replaced source-owned content with a newer version (Claude chats, D20) | source_updated_at, previous_source_updated_at, changed, meta |
 | `import_run` | an importer finished (one per run) | importer, path, options, counts |
-| `enriched`, `status_changed`, `brief_generated`, `entity_merged` | Phase 2+ | to be defined with their phase |
+| `content_fetched` | the worker fetched content (Phase 2) | content_meta + filled (fields it filled) |
+| `fetch_failed` | fetching was blocked or failed; enrichment continues with URL + title | content_meta (with error) + filled |
+| `enriched` | Haiku's card was stored | model, prompt_version, cache_hit, input_tokens, output_tokens, content_truncated, est_minutes_from, tags |
+| `embedded` | the entity's embedding was created, updated or found unchanged | model, dim, state, chars |
+| `enrich_failed` | an enrich job failed (it may be retried) | job_id, attempt, error, will_retry |
+| `status_changed`, `brief_generated`, `entity_merged` | Phase 3+ | to be defined with their phase |
 
 Source-specific metadata lives in the `captured` payload rather than a new `items` column
 **(default)**. If the librarian needs to query it often, promote it to an `items.source_meta jsonb`
@@ -189,8 +220,22 @@ RETURNING jobs.*;
 ```
 
 `fail()` re-queues with exponential backoff (30 s · 2^(attempts-1), capped at 1 h) until
-`max_attempts`, then marks the job `failed`. Phase 1 ships the queue primitives
-(enqueue/claim/complete/fail) with tests. The worker loop and the `enrich` handler are Phase 2.
+`max_attempts`, then marks the job `failed`; `fail(permanent=True)` marks it failed at once.
+`release()` hands a claimed job back without counting the attempt; `requeue_stale()` re-queues
+jobs a dead worker left `running` for over 15 minutes; `retry_failed()` re-queues the newest
+failed job per dedupe key with a fresh attempt budget.
+
+Worker outcomes (Phase 2, `backlog worker`):
+
+| Outcome | Examples | What happens to the job |
+|---|---|---|
+| success | | `done` |
+| temporary error | rate limit, overload, 5xx, network | re-queued with backoff |
+| permanent error | refusal, bad request, unknown model, answer cut off, item deleted | `failed` now; `backlog enrich --retry-failed` re-queues |
+| bad or missing credentials | no API key, 401, 403 | released untouched and the worker **stops**, so a bad key can't fail the whole queue |
+| Ctrl+C mid-job | | released untouched |
+
+A fetch failure is not a job failure: enrichment carries on with URL + title.
 
 ## 5. Identity and dedupe
 
@@ -302,8 +347,12 @@ Chrome **Reading List** is not part of the bookmarks HTML export and needs its o
 
 ```
 backlog import {claude|chrome|youtube|urls} …
-backlog stats            # counts by source × status, plus entity and job-queue totals
-backlog serve            # run the API (uvicorn) on API_HOST:API_PORT
+backlog stats                  # counts by source × status, entities, jobs, enriched, embeddings
+backlog serve                  # run the API (uvicorn) on API_HOST:API_PORT
+backlog worker [--once] [--max-jobs N]   # process enrich jobs (Phase 2)
+backlog enrich --item ID       # enrich one item now and print its card (prompt tuning, D27)
+backlog enrich --all           # queue every item again (e.g. after editing prompts/, D27)
+backlog enrich --retry-failed  # queue failed enrich jobs again (user)
 ```
 
 ## 9. Configuration
@@ -311,8 +360,11 @@ backlog serve            # run the API (uvicorn) on API_HOST:API_PORT
 Everything comes from environment variables or `.env` (see `.env.example`), read in exactly one
 place (`backlog_brain.config.Settings`). Phase 1 keys: `POSTGRES_USER`, `POSTGRES_PASSWORD`,
 `POSTGRES_DB`, `POSTGRES_PORT` (used by docker-compose), `DATABASE_URL`, `TEST_DATABASE_URL`,
-`API_HOST`, `API_PORT`, `LOG_LEVEL`. Phase 2 adds `ANTHROPIC_API_KEY`, model names, and the
-embedding model.
+`API_HOST`, `API_PORT`, `LOG_LEVEL`. Phase 2 keys: `ANTHROPIC_API_KEY` (optional when an
+`ant auth login` profile exists), `ENRICH_MODEL` (claude-haiku-5-5), `ENRICH_EFFORT` (low),
+`ENRICH_MAX_TOKENS` (4096), `ENRICH_MAX_CHARS` (300000), `EMBEDDING_MODEL`
+(BAAI/bge-small-en-v1.5), `EMBED_CONTENT_CHARS` (2000), `FETCH_TIMEOUT_SECONDS` (20),
+`FETCH_MAX_BYTES` (5000000), `WORKER_POLL_SECONDS` (2), `PROMPTS_DIR` (repo `prompts/`).
 
 ## 10. Testing
 
@@ -322,7 +374,8 @@ embedding model.
   (upgrade → downgrade → upgrade, so downgrades are tested too), and tables are truncated
   between tests. DB tests are skipped with a clear message if Postgres is unreachable.
 - A schema test asserts `models.py` matches the migrated database (no drift).
-- No network and no LLM calls in tests.
+- No network and no LLM calls in tests. Phase 2 tests use fakes (`tests/fakes.py`): a fake web via
+  `httpx2.MockTransport`, a fake transcript source, a fake LLM and a fake embedder.
 
 ## 11. Phase 1 scope and done criteria (user)
 
@@ -347,16 +400,85 @@ Sample data **(user)**: synthetic Chrome/YouTube fixtures now; real exports go i
 
 | Phase | Scope | Status |
 |---|---|---|
-| 1 | Foundation (above) | in progress |
-| 2 | **Enrichment (proposed):** worker loop over `jobs`; fetch and extract page text (respecting the 100 ms capture path, so only in the worker); resolve `t.co` and other shorteners; YouTube metadata (title, duration → est_minutes); Haiku per-item summary + tags + est_minutes via structured outputs; bge-small embeddings per entity + HNSW index; `enriched` events; Message Batches API (50% cost) for the import backlog | proposed, not confirmed |
-| 3 | Clusters + Sonnet cluster briefs (user) | planned |
-| 4 | **Librarian (proposed):** entity merging/dedupe (embeddings + title similarity), stale-item follow-ups, weekly "what I learned" notes, status-change commands, more importers (X API, Chrome Reading List) | proposed, not confirmed |
+| 1 | Foundation (above) | complete |
+| 2 | Enrichment worker (user, D24; details below) | complete; verified live 2026-11-29 |
+| 3 | Topic clustering (user, scoped below) | next; not started |
+| 4 | Synthesized briefs per cluster; not Sonnet, model TBD (user, scoped below) | planned |
+| 5 | MCP server (FastMCP), stdio + streamable HTTP (user, scoped below) | planned |
+| 6+ | **Librarian (proposed):** entity merging/dedupe, stale-item follow-ups, weekly "what I learned" notes, more importers (X API, Chrome Reading List). Optional web UI | proposed, not confirmed |
 
-Phase 2+ Claude API notes (from current docs, re-verify when implementing): `claude-haiku-5-5` and
-`claude-sonnet-5-5` run adaptive thinking by default and reject `budget_tokens`. Control depth with
-`output_config.effort`; Haiku 5.5 defaults to `medium`. Use structured outputs
-(`client.messages.parse()` / `output_config.format`) for summary/tags JSON rather than prefill,
-which these models reject.
+### Phases 3–5 as scoped by the user (2026-11-29; not started)
+
+**Phase 3: topic clustering.**
+- `backlog cluster` does a full rebuild: UMAP (to ~10 dims), then HDBSCAN over entity embeddings.
+- Haiku names each cluster (a short label plus a one-line description) from its top members.
+- Incremental mode: a new entity joins the nearest cluster centroid if it is within a threshold;
+  otherwise it stays "unclustered" until the next full rebuild.
+- Cluster IDs stay stable across rebuilds where membership mostly overlaps (Jaccard match).
+- `backlog clusters` lists clusters with counts, sorted by size.
+- Tune `min_cluster_size` to the user's data and report the choice and the reasoning. This needs
+  a real corpus, so import Chrome/YouTube first.
+
+**Phase 4: synthesized briefs per cluster.**
+- **Model: not Sonnet** (user, D32). Choose between Haiku (recommended,
+  ~₹0.20 per brief), Gemini free, Groq free and local Phi-3.5-mini before building.
+- The model writes one brief per cluster: key ideas, where sources agree or disagree, what's worth
+  reading in full (max 3 items, with reasons), and what can be skipped because the summary is
+  enough.
+- Every claim links back to source items by id/url.
+- Regenerate only when a cluster gains ≥3 new members, or on demand.
+- Briefs are stored with version history; `backlog brief <cluster>` prints one as markdown.
+
+**Phase 5: MCP server** using the official Python MCP SDK (FastMCP).
+- Tools: `add_to_backlog(url?, title?, note)`, `search_backlog(query, source?, status?)` (hybrid:
+  pgvector similarity + Postgres full-text), `list_clusters()`, `get_brief(cluster)`,
+  `get_item(id)`, `mark_status(id, status, note?)`.
+- Runs over stdio for Claude Desktop now, and supports streamable HTTP for a later deployment
+  behind auth as a claude.ai custom connector (see §14 on auth).
+- `add_to_backlog` called from a chat with no URL stores the note as a `manual` item. This needs
+  a schema decision, since `items.url` is currently NOT NULL.
+- Deliverables include the Claude Desktop config snippet and a short test script.
+
+### Phase 2: the enrichment worker (user)
+
+Scope as given by the user:
+- `backlog worker` processes jobs from the queue with retries and backoff.
+- Content fetchers by source: articles via trafilatura; YouTube via youtube-transcript-api, plus
+  title/channel from oEmbed; X posts via fxtwitter, then oEmbed, degrading gracefully to URL +
+  title if blocked; Claude chats from the imported text.
+- Haiku generates a 3-line summary, 3–6 topic tags, est_minutes and a guessed why_saved, as
+  structured output, cached by content hash so re-runs don't re-bill.
+- Embed summary + title + first ~2k characters of content into `embeddings`.
+- Log events for every step. Add `backlog enrich --retry-failed`.
+- The prompt templates live in `prompts/` so the user can tune them.
+
+Pipeline per item (`backlog_brain.enrich.enrich_item`), each step its own short transaction and
+never holding one during network I/O:
+1. **Fetch**, only when the item has no content yet and isn't a Claude chat. It fills
+   `raw_content`/`title` only where empty, stores `content_meta`, and logs
+   `content_fetched`/`fetch_failed`.
+2. **Card**: renders `prompts/enrich_system.md` + `prompts/enrich_user.md` (`$placeholders`),
+   cuts content at `ENRICH_MAX_CHARS` and says so in the prompt, calls Haiku through
+   `llm_cache`, normalizes tags, applies D26 for video minutes, writes summary / tags /
+   est_minutes / why_saved_guess / enriched_at, and logs `enriched`.
+3. **Embed** at entity level; skipped when the text is unchanged. Logs `embedded`.
+
+Claude API usage (checked against the SDK docs and the installed `anthropic` 2.14):
+`client.messages.parse(model="claude-haiku-5-5", output_format=Enrichment,
+output_config={"effort": ENRICH_EFFORT}, max_tokens=ENRICH_MAX_TOKENS, ...)`. Haiku 5.5 runs
+adaptive thinking by default, and thinking counts toward `max_tokens` (hence 4096). It rejects
+`temperature` and prefill and has no server-side refusal fallback, so a `refusal` stop reason is
+handled in code as a permanent job failure. Typed SDK errors map onto the worker outcomes in §4.
+
+Live checks done without an API key (2026-11-29): the article fetcher (Wikipedia), YouTube
+(oEmbed + transcript, length from captions) and X (fxtwitter) all worked against public pages,
+and the bge-small model loaded and produced normalized 384-d vectors. 301 tests pass.
+
+First real run (2026-11-29, user's API key): `backlog enrich --item 2` produced a sensible card
+(2,796 + 214 tokens), and `backlog worker --once` enriched the remaining chats with 0 failures. A
+re-run of item 2 was a cache hit. Observation for tuning: an empty chat yields generic tags
+("ai-chat, unknown-topic"). Skipping items with neither content nor title is an open question
+(§14).
 
 ## 13. Decisions
 
@@ -383,12 +505,27 @@ which these models reject.
 | D19 | Claude `raw_content` = visible conversation only (tool runs collapsed to a line; no thinking, tool I/O or injected blocks) | user |
 | D20 | A newer Claude export replaces title/raw_content, logs `source_updated`, re-queues enrichment; older exports never overwrite | user |
 | D21 | Claude projects import skipped for now | user |
-| D23 | Git repo on GitHub named **curio** (public). Only the repo is named that: the code keeps `backlog_brain` / the `backlog` command. Commits use the user's normal git identity | user |
 | D22 | Claude: render only the current branch (`current_leaf_message_uuid`, else newest leaf); untitled chats get an 80-char first-message snippet, else `Untitled chat (date)`; saved_at = created_at; `.zip` input accepted | default |
+| D23 | Git repo on GitHub named **curio** (public; supersedes D5). Only the repo is named that: the code keeps `backlog_brain` / the `backlog` command. Commits use the user's normal git identity, with no AI co-author trailer | user |
+| D24 | Phase 2 = the enrichment worker exactly as specified in §12 | user |
+| D25 | Claude's "why saved" guess goes in a separate `why_saved_guess` column; `why_saved` stays the user's own note | user |
+| D26 | Video length (est_minutes) from the transcript's last caption, else `lengthSeconds` on the public watch page (oEmbed has no duration); it overrides Haiku's estimate | user |
+| D27 | `backlog enrich --item ID` (run one now, print the card) and `--all` (re-queue everything), alongside `--retry-failed` | user |
+| D28 | Effort `low`, max_tokens 4096, content cut at 300k characters (stays under Haiku 5.5's 100k-token price step) and marked as cut; all configurable | default |
+| D29 | Fetching: generic user agent with no personal details, 20 s timeout, 5 MB cap; fetched text fills `raw_content` only when empty; YouTube transcript prefers English, else the first one offered; PDFs not yet supported; page text under 50 characters doesn't count; authors over 80 characters are discarded | default |
+| D30 | One `enrich` job runs fetch → card → embed; the worker stops (instead of failing jobs) on bad credentials; stale running jobs re-queued after 15 min | default |
+| D31 | Cache key includes model, params, both rendered prompts and the output schema, so editing `prompts/` re-bills only items that are re-run | default |
+| D32 | No Sonnet (overrides the brief's "claude-sonnet-5-5 for cluster briefs"). Phase 4 uses Haiku, Gemini free, Groq free or local Phi-3.5, decided when Phase 4 starts | user |
 
 ## 14. Open questions
 
 1. **Claude projects**: how should projects map to items? Decide after inspecting a
    `projects-000.zip` from a future export (D21).
 2. API auth (bearer token from `.env`) before moving to the cloud.
-3. Phase 2 and Phase 4 scope above are proposals.
+3. Phase 4 scope above is a proposal.
+4. Should some items (e.g. personal Claude chats) be excluded from being sent to Claude?
+   Currently every item is enriched (D24).
+5. PDF links: extract text (would need a PDF library), or keep URL + title only?
+6. Skip enrichment for items with neither content nor a real title (e.g. empty chats)?
+7. Other LLM providers (local Phi-3.5/Qwen on the user's GPU, Groq, Gemini, OpenRouter) as a
+   setting next to Claude: discussed 2026-11-29, not decided. `llm.LLM` is already the seam.

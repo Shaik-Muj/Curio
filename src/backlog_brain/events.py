@@ -17,6 +17,12 @@ class EventType(StrEnum):
     RECAPTURED = "recaptured"
     SOURCE_UPDATED = "source_updated"
     IMPORT_RUN = "import_run"
+    # Phase 2: one event per enrichment step (SPEC §4)
+    CONTENT_FETCHED = "content_fetched"
+    FETCH_FAILED = "fetch_failed"
+    ENRICHED = "enriched"
+    EMBEDDED = "embedded"
+    ENRICH_FAILED = "enrich_failed"
 
 
 def record_event(

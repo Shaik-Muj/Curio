@@ -24,7 +24,7 @@ from backlog_brain.config import PROJECT_ROOT, Settings, get_settings
 from backlog_brain.db import make_engine, make_session_factory
 
 FIXTURES = Path(__file__).parent / "fixtures"
-TABLES = "items, entities, embeddings, clusters, cluster_members, briefs, events, jobs"
+TABLES = "items, entities, embeddings, clusters, cluster_members, briefs, events, jobs, llm_cache"
 
 
 @pytest.fixture(scope="session")

@@ -1,0 +1,209 @@
+"""Claude Haiku enrichment call: structured output, error classification, and a response cache.
+
+Uses `client.messages.parse()` with a Pydantic model (structured outputs), adaptive thinking
+(Haiku 5.5's default) with `output_config.effort`. Haiku 5.5 has no server-side refusal
+fallback, so a refusal is handled here as a permanent failure for that request.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+import anthropic
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.orm import Session, sessionmaker
+
+from backlog_brain.models import LlmCache
+
+
+class Enrichment(BaseModel):
+    """The answer's shape is fixed here; tune wording in prompts/, not the JSON."""
+
+    summary_lines: list[str] = Field(description="Exactly 3 short lines summarizing the item")
+    tags: list[str] = Field(description="3 to 6 lowercase topic tags")
+    est_minutes: int = Field(description="Minutes to read or watch it in full, at least 1")
+    why_saved_guess: str = Field(description='One sentence starting with "Probably"')
+
+
+# ---------------------------------------------------------------------------- errors
+
+
+class EnrichmentError(Exception):
+    """Base class. `permanent` errors are not retried by the worker."""
+
+    permanent = False
+
+
+class TemporaryLLMError(EnrichmentError):
+    """Rate limit, overload, server error, network: retry later with backoff."""
+
+
+class PermanentLLMError(EnrichmentError):
+    """Bad request, unknown model, cut-off answer: retrying the same request won't help."""
+
+    permanent = True
+
+
+class RefusedError(PermanentLLMError):
+    def __init__(self, category: str | None, explanation: str | None) -> None:
+        super().__init__(f"refused ({category or 'uncategorized'}): {explanation or ''}".strip())
+        self.category = category
+
+
+class LLMAuthError(EnrichmentError):
+    """Missing/invalid API key or no permission: stop the worker, don't burn the queue."""
+
+
+# ---------------------------------------------------------------------------- client
+
+
+class LLM(Protocol):
+    model: str
+
+    def params(self) -> dict[str, object]: ...
+
+    def complete(self, system: str, user: str) -> tuple[Enrichment, int | None, int | None]: ...
+
+
+class AnthropicLLM:
+    def __init__(
+        self, *, model: str, effort: str, max_tokens: int, api_key: str | None = None
+    ) -> None:
+        self.model = model
+        self.effort = effort
+        self.max_tokens = max_tokens
+        self._api_key = api_key
+        self._client: anthropic.Anthropic | None = None
+
+    def params(self) -> dict[str, object]:
+        return {"effort": self.effort, "max_tokens": self.max_tokens}
+
+    def _get_client(self) -> anthropic.Anthropic:
+        # Created on first use, so commands that never call Claude work without a key.
+        # api_key=None lets the SDK resolve ANTHROPIC_API_KEY / auth token / `ant` profile.
+        if self._client is None:
+            try:
+                self._client = (
+                    anthropic.Anthropic(api_key=self._api_key)
+                    if self._api_key
+                    else anthropic.Anthropic()
+                )
+            except anthropic.AnthropicError as exc:
+                raise LLMAuthError(f"no Anthropic credentials found ({exc})") from exc
+        return self._client
+
+    def complete(self, system: str, user: str) -> tuple[Enrichment, int | None, int | None]:
+        client = self._get_client()
+        try:
+            response = client.messages.parse(
+                model=self.model,
+                max_tokens=self.max_tokens,
+                system=system,
+                messages=[{"role": "user", "content": user}],
+                output_format=Enrichment,
+                output_config={"effort": self.effort},
+            )
+        except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as exc:
+            raise LLMAuthError(f"Anthropic API rejected the credentials: {exc.message}") from exc
+        except TypeError as exc:
+            # The SDK raises a plain TypeError when no API key / token / profile is configured.
+            if "authentication method" in str(exc):
+                raise LLMAuthError("no Anthropic API key configured") from exc
+            raise
+        except (anthropic.NotFoundError, anthropic.BadRequestError) as exc:
+            raise PermanentLLMError(f"{type(exc).__name__}: {exc.message}") from exc
+        except anthropic.RateLimitError as exc:
+            raise TemporaryLLMError(f"rate limited: {exc.message}") from exc
+        except anthropic.APIStatusError as exc:
+            if exc.status_code >= 500:
+                raise TemporaryLLMError(f"server error {exc.status_code}") from exc
+            raise PermanentLLMError(f"API error {exc.status_code}: {exc.message}") from exc
+        except (anthropic.APIConnectionError, anthropic.APITimeoutError) as exc:
+            raise TemporaryLLMError(f"network: {exc}") from exc
+
+        if response.stop_reason == "refusal":
+            details = response.stop_details
+            raise RefusedError(
+                getattr(details, "category", None), getattr(details, "explanation", None)
+            )
+        if response.stop_reason == "max_tokens" or response.parsed_output is None:
+            raise PermanentLLMError(
+                f"answer cut off (stop_reason={response.stop_reason}); raise ENRICH_MAX_TOKENS"
+            )
+        usage = response.usage
+        return response.parsed_output, usage.input_tokens, usage.output_tokens
+
+
+# ---------------------------------------------------------------------------- cache
+
+
+def _strip_nul(value: Any) -> Any:
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, list):
+        return [_strip_nul(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _strip_nul(v) for k, v in value.items()}
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class LLMResult:
+    enrichment: Enrichment
+    cache_hit: bool
+    model: str
+    input_tokens: int | None
+    output_tokens: int | None
+
+
+def cache_key(llm: LLM, system: str, user: str) -> str:
+    """Everything that shapes the answer: model, params, both prompts, and the output schema."""
+    material = json.dumps(
+        {
+            "model": llm.model,
+            "params": llm.params(),
+            "system": system,
+            "user": user,
+            "schema": Enrichment.model_json_schema(),
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(material.encode()).hexdigest()
+
+
+def complete_cached(
+    session_factory: sessionmaker[Session], llm: LLM, system: str, user: str
+) -> LLMResult:
+    key = cache_key(llm, system, user)
+    with session_factory() as session:
+        row = session.scalars(select(LlmCache).where(LlmCache.key == key)).one_or_none()
+        if row is not None:
+            return LLMResult(
+                Enrichment.model_validate(row.response),
+                True,
+                row.model,
+                row.input_tokens,
+                row.output_tokens,
+            )
+    enrichment, input_tokens, output_tokens = llm.complete(system, user)
+    # Postgres JSONB/text can't hold NUL characters; scrub them from the answer before storing.
+    enrichment = Enrichment.model_validate(_strip_nul(enrichment.model_dump()))
+    with session_factory.begin() as session:
+        session.execute(
+            pg_insert(LlmCache)
+            .values(
+                key=key,
+                model=llm.model,
+                response=enrichment.model_dump(),
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+            )
+            .on_conflict_do_nothing(index_elements=[LlmCache.key])
+        )
+    return LLMResult(enrichment, False, llm.model, input_tokens, output_tokens)

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from backlog_brain.models import Entity, Item, Job
+from backlog_brain.models import Embedding, Entity, Item, Job
 
 
 @dataclass(frozen=True, slots=True)
@@ -15,6 +15,8 @@ class Stats:
     items: dict[tuple[str, str], int]  # (source, status) -> count
     entities: int
     jobs: dict[str, int]  # status -> count
+    enriched: int = 0
+    embeddings: int = 0
 
     @property
     def total_items(self) -> int:
@@ -35,4 +37,14 @@ def collect_stats(session: Session) -> Stats:
         status: count
         for status, count in session.execute(select(Job.status, func.count()).group_by(Job.status))
     }
-    return Stats(items=items, entities=entities or 0, jobs=job_counts)
+    enriched = session.scalar(
+        select(func.count()).select_from(Item).where(Item.enriched_at.is_not(None))
+    )
+    embeddings = session.scalar(select(func.count()).select_from(Embedding))
+    return Stats(
+        items=items,
+        entities=entities or 0,
+        jobs=job_counts,
+        enriched=enriched or 0,
+        embeddings=embeddings or 0,
+    )

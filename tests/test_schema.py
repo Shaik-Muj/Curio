@@ -8,16 +8,29 @@ from alembic.migration import MigrationContext
 from sqlalchemy import Engine, text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
-from backlog_brain.models import Base
+from backlog_brain.models import Base, include_in_autogenerate
 
 pytestmark = pytest.mark.db
 
 
 def test_models_match_migrations(db: Engine) -> None:
     with db.connect() as conn:
-        context = MigrationContext.configure(conn, opts={"compare_type": True})
+        context = MigrationContext.configure(
+            conn, opts={"compare_type": True, "include_object": include_in_autogenerate}
+        )
         diff = compare_metadata(context, Base.metadata)
     assert diff == []
+
+
+def test_ann_index_for_the_default_embedding_model(db: Engine) -> None:
+    with db.connect() as conn:
+        indexdef = conn.execute(
+            text("SELECT indexdef FROM pg_indexes WHERE indexname = 'ix_embeddings_bge_small_hnsw'")
+        ).scalar()
+    assert indexdef is not None
+    assert "hnsw" in indexdef
+    assert "vector(384)" in indexdef
+    assert "BAAI/bge-small-en-v1.5" in indexdef
 
 
 def test_events_are_append_only(db: Engine) -> None:

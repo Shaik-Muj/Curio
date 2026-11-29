@@ -8,9 +8,11 @@ before touching the schema, the capture path, the URL rules or an importer.
 Standing instruction from the user: **ask before making any decision not covered by the spec.**
 Record answers in SPEC §13 (Decisions) and keep §14 (Open questions) current.
 
-Current phase: **Phase 1 (foundation) is complete.** The Claude *projects* import is deferred
-(SPEC D21). Phase 2's scope in SPEC §12 is only a proposal: confirm it with the user before
-building. Phase 1 makes no LLM calls and no embeddings.
+Current phase: **Phase 2 (enrichment worker) is complete and verified on real data** (SPEC §12,
+D24–D31). The user's `ANTHROPIC_API_KEY` is in `.env`. Phase 1 is complete; the Claude
+*projects* import is deferred (D21). The user has scoped Phases 3 (clustering), 4 (cluster briefs)
+and 5 (MCP server) in SPEC §12. None is started, and the user said not to start yet. Ask about
+anything their scope doesn't cover before building.
 
 ## Environment (Windows machine, PowerShell 5.1)
 
@@ -44,6 +46,10 @@ uv run backlog import chrome samples/chrome/bookmarks.html --folder "Read later"
 uv run backlog import youtube "samples/youtube/Watch later-videos.csv"
 uv run backlog import urls samples/x/bookmarks.csv --source x
 uv run backlog stats
+uv run backlog worker --once               # enrich everything queued, then exit (needs API key)
+uv run backlog enrich --item 3             # enrich one item now and print its card
+uv run backlog enrich --all                # re-queue every item (after editing prompts/)
+uv run backlog enrich --retry-failed       # re-queue failed enrich jobs
 uv run pytest                              # all tests; DB tests need `docker compose up -d`
 uv run pytest -m "not db"                  # pure unit tests only (no Postgres needed)
 uv run ruff check .                        # lint (must be clean)
@@ -66,8 +72,15 @@ src/backlog_brain/
   api.py         FastAPI app factory (POST /capture, GET /healthz)
   cli.py         Typer app `backlog`
   importers/     pure parsers (file -> ImportRecord) + run_import() driver
+  fetchers.py    Phase 2: article (trafilatura) / YouTube / X fetchers; degrade, never raise
+  llm.py         Phase 2: Haiku call via messages.parse (Enrichment schema), error classes, llm_cache
+  embeddings.py  Phase 2: Embedder interface + lazy sentence-transformers implementation
+  prompts.py     Phase 2: loads prompts/*.md ($placeholders)
+  enrich.py      Phase 2: enrich_item() pipeline fetch -> card -> embed; build_services()
+  worker.py      Phase 2: run_worker() loop over enrich jobs
+prompts/         user-tunable prompt templates (enrich_system.md, enrich_user.md, README)
 migrations/      Alembic, hand-written, numbered 0001_, 0002_, ...
-tests/           pytest; tests/fixtures/ holds SYNTHETIC sample exports
+tests/           pytest; tests/fixtures/ holds SYNTHETIC sample exports; tests/fakes.py Phase 2 fakes
 samples/         real user exports for manual runs (gitignored, private)
 ```
 
@@ -106,5 +119,17 @@ Write path: `source file -> parser -> ImportRecord -> capture()`, or `POST /capt
 - Git: remote is https://github.com/Shaik-Muj/Curio (public), default branch `master`. Commit or
   push only when the user asks. **Never add `Co-Authored-By` or any AI-attribution trailer to
   commit messages** (user's explicit preference).
-- Claude API work (Phase 2+): models `claude-haiku-5-5` (per-item) and `claude-sonnet-5-5`
-  (briefs), chosen by the user. Check current SDK docs before writing API code.
+- Claude API work: `claude-haiku-5-5` only (SPEC D32). Phase 4's brief model is still to be
+  chosen among Haiku, Gemini free, Groq free and local Phi-3.5. Keep costs visible and small.
+  The installed SDK is `anthropic` **2.x** (built on `httpx2`).
+  Check current SDK docs before writing API code. All Claude calls go through `llm.py`: structured
+  outputs via `messages.parse`, effort via `output_config`, no `temperature`/prefill, refusals
+  handled in code (Haiku 5.5 has no server-side fallback), every answer stored in `llm_cache`.
+- Network I/O happens only in the worker (fetchers, Claude, model download), never in
+  `capture()` or the API request path, and never while a DB transaction is open.
+- Prompts are user-owned: wording changes go in `prompts/*.md`, the answer's shape in
+  `llm.Enrichment`. Don't hard-code prompt text in Python.
+- `why_saved` is only ever the user's own note; AI output goes to `why_saved_guess` (D25).
+- Phase 2 tests use the fakes in `tests/fakes.py` (`httpx2.MockTransport` web, FakeLLM,
+  FakeEmbedder, FakeTranscripts). Live checks against public pages are fine manually, never in
+  pytest.
