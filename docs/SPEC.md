@@ -146,13 +146,17 @@ matches.
 prompts is answered from this table; any change to content, prompt files, model or settings is a
 new key.
 
-### clusters, cluster_members, briefs (user: tables only; logic in Phase 3)
+### clusters, cluster_members, briefs (user; columns extended in migration 0003)
 
-- **clusters**: id, label, method (algorithm + params description), created_at, updated_at
-- **cluster_members**: (cluster_id → clusters CASCADE, entity_id → entities CASCADE) PK, score real NULL, added_at
+- **clusters**: id, label, description (Haiku's one line), method (algorithm + params description),
+  embedding_model, centroid vector, join_similarity, created_at, updated_at. The last three data
+  columns are set by a full rebuild and frozen until the next one (D36).
+- **cluster_members**: (cluster_id → clusters CASCADE, entity_id → entities CASCADE) PK, score (cosine
+  similarity to the centroid), added_at (kept across rebuilds while the entity stays in the same
+  cluster). `entity_id` is UNIQUE: an entity is in at most one cluster.
 - **briefs**: id, cluster_id → clusters (NULL, ON DELETE SET NULL so briefs survive re-clustering), model, content (markdown), created_at
 
-These are deliberately minimal and expected to change in Phase 3.
+`briefs` is deliberately minimal and expected to change in Phase 4.
 
 ### events: append-only log (user)
 
@@ -178,11 +182,13 @@ Event types defined so far:
 | `source_updated` | a re-import replaced source-owned content with a newer version (Claude chats, D20) | source_updated_at, previous_source_updated_at, changed, meta |
 | `import_run` | an importer finished (one per run) | importer, path, options, counts |
 | `content_fetched` | the worker fetched content (Phase 2) | content_meta + filled (fields it filled) |
-| `fetch_failed` | fetching was blocked or failed; enrichment continues with URL + title | content_meta (with error) + filled |
+| `fetch_failed` | fetching failed. Usually enrichment continues with URL + title; when `blocked` is true (D33) the item keeps waiting instead | content_meta (with error) + filled, or error, blocked, will_retry |
 | `enriched` | Haiku's card was stored | model, prompt_version, cache_hit, input_tokens, output_tokens, content_truncated, est_minutes_from, tags |
 | `embedded` | the entity's embedding was created, updated or found unchanged | model, dim, state, chars |
 | `enrich_failed` | an enrich job failed (it may be retried) | job_id, attempt, error, will_retry |
-| `status_changed`, `brief_generated`, `entity_merged` | Phase 3+ | to be defined with their phase |
+| `clusters_rebuilt` | `backlog cluster` saved a full rebuild (Phase 3) | method, embedding_model, clusters, ungrouped (entity ids), kept, removed, naming (calls, tokens, error) |
+| `cluster_joined` | `backlog cluster --incremental` placed a new entity | cluster_id, similarity, needed |
+| `status_changed`, `brief_generated`, `entity_merged` | Phase 4+ | to be defined with their phase |
 
 Source-specific metadata lives in the `captured` payload rather than a new `items` column
 **(default)**. If the librarian needs to query it often, promote it to an `items.source_meta jsonb`
@@ -233,9 +239,10 @@ Worker outcomes (Phase 2, `backlog worker`):
 | temporary error | rate limit, overload, 5xx, network | re-queued with backoff |
 | permanent error | refusal, bad request, unknown model, answer cut off, item deleted | `failed` now; `backlog enrich --retry-failed` re-queues |
 | bad or missing credentials | no API key, 401, 403 | released untouched and the worker **stops**, so a bad key can't fail the whole queue |
+| the site blocks us (D33) | YouTube `IpBlocked` / `RequestBlocked` / HTTP 429 | released untouched and the worker **stops**; the item keeps waiting and no card is made |
 | Ctrl+C mid-job | | released untouched |
 
-A fetch failure is not a job failure: enrichment carries on with URL + title.
+Any other fetch failure is not a job failure: enrichment carries on with URL + title.
 
 ## 5. Identity and dedupe
 
@@ -353,6 +360,9 @@ backlog worker [--once] [--max-jobs N]   # process enrich jobs (Phase 2)
 backlog enrich --item ID       # enrich one item now and print its card (prompt tuning, D27)
 backlog enrich --all           # queue every item again (e.g. after editing prompts/, D27)
 backlog enrich --retry-failed  # queue failed enrich jobs again (user)
+backlog cluster [--dry-run] [--min-size N] [--selection eom|leaf] [--umap-dims N]   # full rebuild
+backlog cluster --incremental  # only place new entities into existing groups (free, no Claude)
+backlog clusters [--items]     # list groups, largest first
 ```
 
 ## 9. Configuration
@@ -364,7 +374,11 @@ place (`backlog_brain.config.Settings`). Phase 1 keys: `POSTGRES_USER`, `POSTGRE
 `ant auth login` profile exists), `ENRICH_MODEL` (claude-haiku-5-5), `ENRICH_EFFORT` (low),
 `ENRICH_MAX_TOKENS` (4096), `ENRICH_MAX_CHARS` (300000), `EMBEDDING_MODEL`
 (BAAI/bge-small-en-v1.5), `EMBED_CONTENT_CHARS` (2000), `FETCH_TIMEOUT_SECONDS` (20),
-`FETCH_MAX_BYTES` (5000000), `WORKER_POLL_SECONDS` (2), `PROMPTS_DIR` (repo `prompts/`).
+`FETCH_MAX_BYTES` (5000000), `WORKER_POLL_SECONDS` (2), `YOUTUBE_GAP_SECONDS` (30),
+`YOUTUBE_PAUSE_EVERY` (10), `YOUTUBE_PAUSE_SECONDS` (600, the maximum), `PROMPTS_DIR` (repo
+`prompts/`). Phase 3 keys: `CLUSTER_MIN_SIZE` (3), `CLUSTER_MIN_SAMPLES` (1),
+`CLUSTER_SELECTION` (leaf), `CLUSTER_UMAP_DIMS` (0 = off), `CLUSTER_UMAP_NEIGHBORS` (5),
+`CLUSTER_SEED` (42).
 
 ## 10. Testing
 
@@ -402,12 +416,12 @@ Sample data **(user)**: synthetic Chrome/YouTube fixtures now; real exports go i
 |---|---|---|
 | 1 | Foundation (above) | complete |
 | 2 | Enrichment worker (user, D24; details below) | complete; verified live 2026-11-29 |
-| 3 | Topic clustering (user, scoped below) | next; not started |
+| 3 | Topic clustering (user, scoped below) | complete; first real run 2026-12-01 (a draft on 56 items; redo once the YouTube backlog is in) |
 | 4 | Synthesized briefs per cluster; not Sonnet, model TBD (user, scoped below) | planned |
 | 5 | MCP server (FastMCP), stdio + streamable HTTP (user, scoped below) | planned |
 | 6+ | **Librarian (proposed):** entity merging/dedupe, stale-item follow-ups, weekly "what I learned" notes, more importers (X API, Chrome Reading List). Optional web UI | proposed, not confirmed |
 
-### Phases 3–5 as scoped by the user (2026-11-29; not started)
+### Phases 3–5 as scoped by the user (2026-11-29)
 
 **Phase 3: topic clustering.**
 - `backlog cluster` does a full rebuild: UMAP (to ~10 dims), then HDBSCAN over entity embeddings.
@@ -418,6 +432,33 @@ Sample data **(user)**: synthetic Chrome/YouTube fixtures now; real exports go i
 - `backlog clusters` lists clusters with counts, sorted by size.
 - Tune `min_cluster_size` to the user's data and report the choice and the reasoning. This needs
   a real corpus, so import Chrome/YouTube first.
+
+How it works (`backlog_brain.clustering`):
+1. **Load** every live entity with an embedding and real content behind its card (D34).
+2. **Group** (pure): unit vectors → optional UMAP → scikit-learn's HDBSCAN.
+3. **Match** new groups to saved ones: Jaccard ≥ 0.5 keeps the id (D35).
+4. **Name** new, changed or nameless groups: one Haiku call each, from the 12 most central members
+   (title, summary, tags), the current name and the names already taken. Prompts are
+   `prompts/cluster_*.md`; answers go through `llm_cache`. A naming failure still saves the groups.
+5. **Save** in one transaction under an advisory lock. If the saved groups changed meanwhile, or no
+   group was found at all, nothing is saved.
+
+Incremental joins compare with the frozen centroids in the original 384 dimensions, never in UMAP
+space (D36). Entities the last rebuild left ungrouped are skipped until the next rebuild; their ids
+come from the last `clusters_rebuilt` event.
+
+Measured on the user's 56 ready entities (2026-12-01; "steadiness" = adjusted Rand agreement with
+the full result when 6 random items are dropped, mean of 15 tries; 1.0 = identical):
+
+| Setting | Groups | Ungrouped | Steadiness |
+|---|---|---|---|
+| HDBSCAN eom, min size 3–6, no UMAP | 2 (34, 14) | 8 | 0.96 |
+| HDBSCAN leaf, min size 3 or 4, no UMAP | 4 (18, 14, 4, 4) | 16 | 0.76 |
+| UMAP 10d (5 neighbours) + HDBSCAN leaf, min size 4 | 8 (10 to 4) | 0 | 0.63 |
+| UMAP 10d + HDBSCAN eom, min size ≥ 4 | almost always 2 (38, 18) | 0 | not run |
+
+Changing only UMAP's seed gives 0.4–0.8 agreement with itself in leaf mode. So UMAP is built in but
+off by default; re-measure once the YouTube backlog is in.
 
 **Phase 4: synthesized briefs per cluster.**
 - **Model: not Sonnet** (user, D32). Choose between Haiku (recommended,
@@ -515,6 +556,12 @@ re-run of item 2 was a cache hit. Observation for tuning: an empty chat yields g
 | D29 | Fetching: generic user agent with no personal details, 20 s timeout, 5 MB cap; fetched text fills `raw_content` only when empty; YouTube transcript prefers English, else the first one offered; PDFs not yet supported; page text under 50 characters doesn't count; authors over 80 characters are discarded | default |
 | D30 | One `enrich` job runs fetch → card → embed; the worker stops (instead of failing jobs) on bad credentials; stale running jobs re-queued after 15 min | default |
 | D31 | Cache key includes model, params, both rendered prompts and the output schema, so editing `prompts/` re-bills only items that are re-run | default |
+| D33 | YouTube pacing and stop-on-block: 30 s between videos, a 10 min pause after every 10, and on the first refusal the worker stops, hands the job back and makes no card. The exact numbers are guesses, since YouTube publishes no limit | user (the approach), default (the numbers) |
+| D34 | Only entities with real content behind their card are clustered (title-only cards are left out) | user |
+| D35 | A group keeps its old cluster id from Jaccard 0.5 up, measured only among entities that were in a cluster before, so growth alone never changes an id. Unmatched old clusters are deleted (their briefs survive with cluster_id NULL; the event keeps their label and size) | user (Jaccard), default (details) |
+| D36 | Incremental join threshold: a new entity must be at least as close to the centroid as the cluster's outermost 10% of members. Leave-one-out on real data: 0 of 40 went to a wrong group and 1 of 16 ungrouped items was pulled in. Joining runs only on `--incremental`, not in the worker | default |
+| D37 | Clustering settings: HDBSCAN `leaf`, min size 3, no UMAP (chosen over `eom` and over UMAP + `leaf` from the measured previews). First run: 4 groups (18, 14, 4, 4), 16 ungrouped, 4 naming calls (9,188 tokens in, 255 out). Re-measure, including UMAP, once the YouTube videos are in | user |
+| D38 | Jev (TypeSafe's decision model) looked at and not used: it picks from given choices, so it can't find or name groups. Possible later use: placing items into existing groups, if D36's free method turns out poor | user asked; default |
 | D32 | No Sonnet (overrides the brief's "claude-sonnet-5-5 for cluster briefs"). Phase 4 uses Haiku, Gemini free, Groq free or local Phi-3.5, decided when Phase 4 starts | user |
 
 ## 14. Open questions
@@ -526,6 +573,18 @@ re-run of item 2 was a cache hit. Observation for tuning: an empty chat yields g
 4. Should some items (e.g. personal Claude chats) be excluded from being sent to Claude?
    Currently every item is enriched (D24).
 5. PDF links: extract text (would need a PDF library), or keep URL + title only?
-6. Skip enrichment for items with neither content nor a real title (e.g. empty chats)?
+6. Skip enrichment for items with neither content nor a real title (empty chats, deleted or
+   private videos)? They get meaningless cards today (4 videos so far) that could pollute Phase 3.
 7. Other LLM providers (local Phi-3.5/Qwen on the user's GPU, Groq, Gemini, OpenRouter) as a
    setting next to Claude: discussed 2026-11-29, not decided. `llm.LLM` is already the seam.
+8. The worker opens any http(s) link, including localhost and private network addresses. Raised
+   2026-11-30 and set aside by the user, because the real data contains none. Revisit before
+   Phase 5, when links could arrive from a chat.
+9. 23 videos enriched on 2026-11-30 from title only, because YouTube blocked captions, need to be
+   re-queued once the block clears. 77 more are still queued.
+10. Lost refresh: if a Claude chat is refreshed while its enrich job is already *running*, the
+    dedupe key suppresses the new job and the new text isn't enriched. Rare with one user; not fixed.
+11. Some Chrome bookmarks carry the previous page's title (4 of 39 so far: items 27, 31, 37, 40). The
+    card's summary is right, the stored title is wrong, and it is part of the embedded text. Prefer
+    the fetched page's own title? Not decided.
+12. Should the worker run the incremental join by itself after each enrichment? Not decided (D36).

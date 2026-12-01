@@ -23,6 +23,9 @@ class EventType(StrEnum):
     ENRICHED = "enriched"
     EMBEDDED = "embedded"
     ENRICH_FAILED = "enrich_failed"
+    # Phase 3
+    CLUSTERS_REBUILT = "clusters_rebuilt"
+    CLUSTER_JOINED = "cluster_joined"
 
 
 def record_event(

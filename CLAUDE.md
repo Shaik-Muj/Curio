@@ -8,11 +8,12 @@ before touching the schema, the capture path, the URL rules or an importer.
 Standing instruction from the user: **ask before making any decision not covered by the spec.**
 Record answers in SPEC §13 (Decisions) and keep §14 (Open questions) current.
 
-Current phase: **Phase 2 (enrichment worker) is complete and verified on real data** (SPEC §12,
+Current state: **Phase 2 (enrichment worker) is complete and verified on real data** (SPEC §12,
 D24–D31). The user's `ANTHROPIC_API_KEY` is in `.env`. Phase 1 is complete; the Claude
-*projects* import is deferred (D21). The user has scoped Phases 3 (clustering), 4 (cluster briefs)
-and 5 (MCP server) in SPEC §12. None is started, and the user said not to start yet. Ask about
-anything their scope doesn't cover before building.
+*projects* import is deferred (D21). **Phase 3 (topic clustering) is complete**; its first real run
+(D37) is a draft on 56 items, to be redone once the YouTube backlog is in. Phases 4 (cluster briefs)
+and 5 (MCP server) are scoped in SPEC §12 and not started; ask before starting, and about anything
+their scope doesn't cover.
 
 ## Environment (Windows machine, PowerShell 5.1)
 
@@ -46,10 +47,15 @@ uv run backlog import chrome samples/chrome/bookmarks.html --folder "Read later"
 uv run backlog import youtube "samples/youtube/Watch later-videos.csv"
 uv run backlog import urls samples/x/bookmarks.csv --source x
 uv run backlog stats
-uv run backlog worker --once               # enrich everything queued, then exit (needs API key)
+uv run backlog worker --once               # enrich everything queued, then exit (needs API key;
+                                           # YouTube is paced: ~30 s per video + pauses)
 uv run backlog enrich --item 3             # enrich one item now and print its card
 uv run backlog enrich --all                # re-queue every item (after editing prompts/)
 uv run backlog enrich --retry-failed       # re-queue failed enrich jobs
+uv run backlog cluster --dry-run           # preview topic groups: free, saves nothing
+uv run backlog cluster                     # rebuild and name the groups (Haiku, cached)
+uv run backlog cluster --incremental       # place new items into existing groups (free)
+uv run backlog clusters --items            # list groups and what is in them
 uv run pytest                              # all tests; DB tests need `docker compose up -d`
 uv run pytest -m "not db"                  # pure unit tests only (no Postgres needed)
 uv run ruff check .                        # lint (must be clean)
@@ -72,13 +78,15 @@ src/backlog_brain/
   api.py         FastAPI app factory (POST /capture, GET /healthz)
   cli.py         Typer app `backlog`
   importers/     pure parsers (file -> ImportRecord) + run_import() driver
-  fetchers.py    Phase 2: article (trafilatura) / YouTube / X fetchers; degrade, never raise
+  fetchers.py    Phase 2: article (trafilatura) / YouTube / X fetchers; degrade, except that a real
+                 YouTube block raises FetchBlockedError; Pacer spaces YouTube requests out
   llm.py         Phase 2: Haiku call via messages.parse (Enrichment schema), error classes, llm_cache
   embeddings.py  Phase 2: Embedder interface + lazy sentence-transformers implementation
   prompts.py     Phase 2: loads prompts/*.md ($placeholders)
   enrich.py      Phase 2: enrich_item() pipeline fetch -> card -> embed; build_services()
   worker.py      Phase 2: run_worker() loop over enrich jobs
-prompts/         user-tunable prompt templates (enrich_system.md, enrich_user.md, README)
+  clustering.py  Phase 3: find_groups() + match_groups() (pure), rebuild(), join_new(), list_clusters()
+prompts/         user-tunable prompt templates (enrich_*.md, cluster_*.md, README)
 migrations/      Alembic, hand-written, numbered 0001_, 0002_, ...
 tests/           pytest; tests/fixtures/ holds SYNTHETIC sample exports; tests/fakes.py Phase 2 fakes
 samples/         real user exports for manual runs (gitignored, private)
@@ -130,6 +138,10 @@ Write path: `source file -> parser -> ImportRecord -> capture()`, or `POST /capt
 - Prompts are user-owned: wording changes go in `prompts/*.md`, the answer's shape in
   `llm.Enrichment`. Don't hard-code prompt text in Python.
 - `why_saved` is only ever the user's own note; AI output goes to `why_saved_guess` (D25).
+- YouTube blocks an IP that downloads captions too fast (seen after 20 videos in ~75 s). Keep the
+  pacing, never work around a block (no proxies), and check every few items, not every batch.
+- Clustering: sklearn and umap are imported lazily (slow). A rebuild never wipes saved groups when it
+  finds none. Cluster ids are stable on purpose (D35): don't delete and re-create clusters.
 - Phase 2 tests use the fakes in `tests/fakes.py` (`httpx2.MockTransport` web, FakeLLM,
   FakeEmbedder, FakeTranscripts). Live checks against public pages are fine manually, never in
   pytest.

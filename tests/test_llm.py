@@ -61,7 +61,7 @@ def status_error(cls: type[anthropic.APIStatusError], code: int) -> anthropic.AP
 
 def test_request_shape_and_success() -> None:
     llm, messages = llm_with(response())
-    card, tokens_in, tokens_out = llm.complete("SYSTEM", "USER")
+    card, tokens_in, tokens_out = llm.complete("SYSTEM", "USER", Enrichment)
     assert card == DEFAULT_CARD
     assert (tokens_in, tokens_out) == (900, 120)
     sent = messages.kwargs
@@ -93,26 +93,26 @@ def test_request_shape_and_success() -> None:
 def test_error_mapping(outcome: Any, expected: type[Exception]) -> None:
     llm, _ = llm_with(outcome)
     with pytest.raises(expected):
-        llm.complete("s", "u")
+        llm.complete("s", "u", Enrichment)
 
 
 def test_refusal_is_permanent_and_keeps_category() -> None:
     llm, _ = llm_with(response("refusal", None, SimpleNamespace(category="bio", explanation="x")))
     with pytest.raises(RefusedError) as caught:
-        llm.complete("s", "u")
+        llm.complete("s", "u", Enrichment)
     assert caught.value.permanent
     assert caught.value.category == "bio"
 
 
 def test_cache_key_covers_everything_that_shapes_the_answer() -> None:
     base = FakeLLM()
-    key = cache_key(base, "system", "user")
-    assert key == cache_key(FakeLLM(), "system", "user")
-    assert key != cache_key(base, "system!", "user")
-    assert key != cache_key(base, "system", "user!")
+    key = cache_key(base, "system", "user", Enrichment)
+    assert key == cache_key(FakeLLM(), "system", "user", Enrichment)
+    assert key != cache_key(base, "system!", "user", Enrichment)
+    assert key != cache_key(base, "system", "user!", Enrichment)
     other_model = FakeLLM()
     other_model.model = "other"
-    assert key != cache_key(other_model, "system", "user")
+    assert key != cache_key(other_model, "system", "user", Enrichment)
 
 
 def test_prompts_load_render_and_version(tmp_path: Path) -> None:

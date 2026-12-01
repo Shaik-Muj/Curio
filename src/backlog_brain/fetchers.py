@@ -1,7 +1,9 @@
 """Content fetchers for enrichment (SPEC §12). Only the worker calls these; capture never does.
 
 Every fetcher degrades gracefully: on any failure it returns a FetchResult with ok=False plus
-whatever it did learn (often a title), and the pipeline carries on with URL + title.
+whatever it did learn (often a title), and the pipeline carries on with URL + title. The one
+exception is FetchBlockedError: YouTube is refusing this connection, so every further video would
+fail the same way. The worker then stops and keeps the videos waiting (D33).
 
 * articles: GET the page, extract readable text with trafilatura
 * YouTube:  oEmbed for title/channel, youtube-transcript-api for the transcript; duration from
@@ -14,7 +16,8 @@ from __future__ import annotations
 
 import html as html_lib
 import re
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from html.parser import HTMLParser
@@ -70,7 +73,44 @@ class Snippet:
 
 
 class TranscriptUnavailableError(Exception):
-    pass
+    """This one video has no usable captions (disabled, private, deleted...)."""
+
+
+class FetchBlockedError(Exception):
+    """The site is refusing this connection for now: stop and try again later."""
+
+
+class Pacer:
+    """Spaces requests out: at least `gap` seconds apart, and `pause` after every `every`."""
+
+    def __init__(
+        self,
+        gap: float,
+        every: int,
+        pause: float,
+        *,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.gap = gap
+        self.every = every
+        self.pause = pause
+        self.on_pause: Callable[[float], None] | None = None  # told about the long pauses
+        self._sleep = sleep
+        self._clock = clock
+        self._count = 0
+        self._last: float | None = None
+
+    def wait(self) -> None:
+        if self._last is not None:
+            long_pause = self.every > 0 and self._count % self.every == 0
+            remaining = (self.pause if long_pause else self.gap) - (self._clock() - self._last)
+            if remaining > 0:
+                if long_pause and self.on_pause:
+                    self.on_pause(remaining)
+                self._sleep(remaining)
+        self._count += 1
+        self._last = self._clock()
 
 
 class TranscriptSource(Protocol):
@@ -86,7 +126,12 @@ class YouTubeTranscriptSource:
         self._api = YouTubeTranscriptApi()
 
     def fetch(self, video_id: str) -> Sequence[Snippet]:
-        from youtube_transcript_api import NoTranscriptFound, YouTubeTranscriptApiException
+        from youtube_transcript_api import (
+            NoTranscriptFound,
+            RequestBlocked,
+            YouTubeRequestFailed,
+            YouTubeTranscriptApiException,
+        )
 
         try:
             try:
@@ -97,6 +142,12 @@ class YouTubeTranscriptSource:
                     raise TranscriptUnavailableError("no transcripts") from None
                 fetched = first.fetch()
         except YouTubeTranscriptApiException as exc:
+            # IpBlocked is a RequestBlocked; a plain HTTP 429 means the same thing.
+            too_many = isinstance(exc, YouTubeRequestFailed) and "429" in exc.reason
+            if too_many or isinstance(exc, RequestBlocked):
+                raise FetchBlockedError(
+                    f"YouTube is refusing caption downloads for now ({type(exc).__name__})"
+                ) from exc
             raise TranscriptUnavailableError(type(exc).__name__) from exc
         return [Snippet(s.text, float(s.start), float(s.duration)) for s in fetched]
 
@@ -107,13 +158,15 @@ class Fetchers:
         http: httpx2.Client,
         transcripts: TranscriptSource | None = None,
         max_bytes: int = 5_000_000,
+        youtube_pacer: Pacer | None = None,
     ) -> None:
         self.http = http
         self.transcripts = transcripts
         self.max_bytes = max_bytes
+        self.youtube_pacer = youtube_pacer
 
     @classmethod
-    def create(cls, timeout: float, max_bytes: int) -> Fetchers:
+    def create(cls, timeout: float, max_bytes: int, youtube_pacer: Pacer | None = None) -> Fetchers:
         client = httpx2.Client(
             timeout=timeout, follow_redirects=True, headers={"User-Agent": USER_AGENT}
         )
@@ -121,7 +174,7 @@ class Fetchers:
             transcripts: TranscriptSource | None = YouTubeTranscriptSource()
         except ImportError:  # pragma: no cover - dependency is declared
             transcripts = None
-        return cls(client, transcripts, max_bytes)
+        return cls(client, transcripts, max_bytes, youtube_pacer)
 
     def close(self) -> None:
         self.http.close()
@@ -184,6 +237,8 @@ class Fetchers:
     # ------------------------------------------------------------------ YouTube
 
     def fetch_youtube(self, video_id: str) -> FetchResult:
+        if self.youtube_pacer is not None:
+            self.youtube_pacer.wait()
         watch_url = f"https://www.youtube.com/watch?v={video_id}"
         result = FetchResult(ok=False, fetcher="youtube", kind="video")
         errors: list[str] = []

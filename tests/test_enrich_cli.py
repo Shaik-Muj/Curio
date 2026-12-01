@@ -12,10 +12,11 @@ from backlog_brain import cli
 from backlog_brain.capture import CaptureRequest, capture
 from backlog_brain.config import get_settings
 from backlog_brain.db import make_session_factory
+from backlog_brain.fetchers import FetchBlockedError
 from backlog_brain.llm import LLMAuthError, RefusedError
 from backlog_brain.models import Source
 from tests.conftest import scalar
-from tests.fakes import FakeLLM, make_services
+from tests.fakes import FakeLLM, FakeTranscripts, make_services
 
 pytestmark = pytest.mark.db
 
@@ -110,3 +111,26 @@ def test_missing_api_key_explains_what_to_do(runner, db: Engine, db_url, monkeyp
     result = runner.invoke(cli.app, ["enrich", "--item", str(item_id)])
     assert result.exit_code == 1
     assert "console.anthropic.com" in flat(result.output)
+
+
+def test_a_block_is_explained_in_plain_words(runner, db: Engine, db_url, monkeypatch) -> None:
+    blocked = FakeTranscripts(error=FetchBlockedError("YouTube is refusing caption downloads"))
+    monkeypatch.setattr(
+        cli, "build_services", lambda settings: make_services(db_url, transcripts=blocked)
+    )
+    with make_session_factory(db).begin() as s:
+        item_id = capture(
+            s,
+            CaptureRequest(
+                url="https://www.youtube.com/watch?v=aaaaaaaaaa1", source=Source.YOUTUBE
+            ),
+            actor="test",
+        ).item_id
+    result = runner.invoke(cli.app, ["worker", "--once"])
+    assert result.exit_code == 0, result.output
+    assert "Stopped early: YouTube is refusing caption downloads" in flat(result.output)
+    assert "still waiting" in flat(result.output)
+
+    result = runner.invoke(cli.app, ["enrich", "--item", str(item_id)])
+    assert result.exit_code == 1
+    assert "YouTube is refusing" in flat(result.output)

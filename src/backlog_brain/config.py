@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -38,8 +39,21 @@ class Settings(BaseSettings):
     embed_content_chars: int = 2_000
     fetch_timeout_seconds: float = 20.0
     fetch_max_bytes: int = 5_000_000
+    # Pacing between YouTube videos, so caption downloads don't get blocked (D33). The long pause
+    # must stay under the worker's 15-minute stale-job limit, because the job is held meanwhile.
+    youtube_gap_seconds: float = Field(default=30.0, ge=0)
+    youtube_pause_every: int = Field(default=10, ge=0)  # 0 = never take the long pause
+    youtube_pause_seconds: float = Field(default=600.0, ge=0, le=600)
     worker_poll_seconds: float = 2.0
     prompts_dir: Path = PROJECT_ROOT / "prompts"
+
+    # --- Phase 3: topic clustering (SPEC §12) ---
+    cluster_min_size: int = Field(default=3, ge=2)  # smallest allowed pile
+    cluster_min_samples: int = Field(default=1, ge=1)  # higher = stricter, more left ungrouped
+    cluster_selection: Literal["eom", "leaf"] = "leaf"  # eom: few broad piles; leaf: finer ones
+    cluster_umap_dims: int = Field(default=0, ge=0)  # 0 = no UMAP
+    cluster_umap_neighbors: int = Field(default=5, ge=2)
+    cluster_seed: int = Field(default=42, ge=0)  # UMAP's starting point: same seed, same piles
 
 
 @lru_cache

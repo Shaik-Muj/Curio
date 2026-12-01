@@ -172,32 +172,40 @@ class LlmCache(Base):
 
 
 class Cluster(Base):
-    """Phase 3. Deliberately minimal for now."""
+    """One topic pile (SPEC §12, Phase 3). The id survives rebuilds while the pile mostly does."""
 
     __tablename__ = "clusters"
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
     label: Mapped[str | None] = mapped_column(Text)
+    description: Mapped[str | None] = mapped_column(Text)
     method: Mapped[str | None] = mapped_column(Text)
+    # Frozen at each full rebuild, for joining new entities in between.
+    embedding_model: Mapped[str | None] = mapped_column(Text)
+    centroid: Mapped[Any | None] = mapped_column(Vector())
+    join_similarity: Mapped[float | None] = mapped_column(Float)
     created_at: Mapped[datetime] = mapped_column(TZ, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(TZ, server_default=func.now(), onupdate=func.now())
 
 
 class ClusterMember(Base):
+    """`score` is the cosine similarity to the cluster's centroid. One cluster per entity."""
+
     __tablename__ = "cluster_members"
+    __table_args__ = (UniqueConstraint("entity_id"),)
 
     cluster_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("clusters.id", ondelete="CASCADE"), primary_key=True
     )
     entity_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("entities.id", ondelete="CASCADE"), primary_key=True, index=True
+        BigInteger, ForeignKey("entities.id", ondelete="CASCADE"), primary_key=True
     )
     score: Mapped[float | None] = mapped_column(Float)
     added_at: Mapped[datetime] = mapped_column(TZ, server_default=func.now())
 
 
 class Brief(Base):
-    """Phase 3. Survives re-clustering (cluster_id is set to NULL when its cluster goes away)."""
+    """Phase 4. Survives re-clustering (cluster_id is set to NULL when its cluster goes away)."""
 
     __tablename__ = "briefs"
 

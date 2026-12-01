@@ -3,8 +3,16 @@
 from __future__ import annotations
 
 import httpx2
+import pytest
+import youtube_transcript_api as yta
 
-from backlog_brain.fetchers import Snippet
+from backlog_brain.fetchers import (
+    FetchBlockedError,
+    Pacer,
+    Snippet,
+    TranscriptUnavailableError,
+    YouTubeTranscriptSource,
+)
 from tests.fakes import ARTICLE_HTML, FakeTranscripts, FakeWeb, html, json_response
 
 VIDEO = "https://youtube.com/watch?v=aaaaaaaaaa1"
@@ -171,3 +179,93 @@ def test_downloads_are_size_capped() -> None:
     fetchers.max_bytes = 10_000
     result = fetchers.fetch("https://example.com/big", "https://example.com/big", "manual")
     assert result.extra.get("truncated_download") is True
+
+
+def test_a_youtube_block_is_raised_not_turned_into_a_title_only_result() -> None:
+    web = FakeWeb(
+        {"www.youtube.com/oembed": json_response({"title": "A talk", "author_name": "C"})}
+    )
+    blocked = FakeTranscripts(error=FetchBlockedError("YouTube is refusing"))
+    with pytest.raises(FetchBlockedError):
+        web.fetchers(blocked).fetch(VIDEO, VIDEO, "youtube")
+    assert not any(r.url.path == "/watch" for r in web.requests)  # no further requests
+
+
+class _FailingApi:
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    def fetch(self, video_id: str, languages: tuple[str, ...]) -> None:
+        raise self.error
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (yta.IpBlocked("v"), FetchBlockedError),
+        (yta.RequestBlocked("v"), FetchBlockedError),
+        (yta.YouTubeRequestFailed("v", Exception("429 Client Error")), FetchBlockedError),
+        (yta.YouTubeRequestFailed("v", Exception("500 Server Error")), TranscriptUnavailableError),
+        (yta.TranscriptsDisabled("v"), TranscriptUnavailableError),
+        (yta.VideoUnavailable("v"), TranscriptUnavailableError),
+    ],
+)
+def test_only_real_blocks_count_as_blocked(error: Exception, expected: type[Exception]) -> None:
+    source = YouTubeTranscriptSource()
+    source._api = _FailingApi(error)  # type: ignore[assignment]
+    with pytest.raises(expected):
+        source.fetch("aaaaaaaaaa1")
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+        self.slept: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+def test_pacer_leaves_gaps_and_takes_long_breaks() -> None:
+    clock = _Clock()
+    pacer = Pacer(30, 3, 600, sleep=clock.sleep, clock=clock)
+    announced: list[float] = []
+    pacer.on_pause = announced.append
+    for _ in range(7):
+        pacer.wait()
+    # none before the 1st; a long break after every 3 videos
+    assert clock.slept == [30, 30, 600, 30, 30, 600]
+    assert announced == [600, 600]  # only the long breaks are announced
+
+
+def test_pacer_counts_time_already_spent_and_can_be_turned_off() -> None:
+    clock = _Clock()
+    pacer = Pacer(30, 0, 600, sleep=clock.sleep, clock=clock)
+    pacer.wait()
+    clock.now += 12  # writing the card took 12 s
+    pacer.wait()
+    clock.now += 45
+    pacer.wait()
+    assert clock.slept == [18]
+
+    off = Pacer(0, 0, 0, sleep=clock.sleep, clock=clock)
+    off.wait()
+    off.wait()
+    assert clock.slept == [18]
+
+
+def test_only_youtube_is_paced() -> None:
+    clock = _Clock()
+    web = FakeWeb({"blog.example.org/p": html(ARTICLE_HTML)})
+    fetchers = web.fetchers(FakeTranscripts([Snippet("hi", 0, 2)]))
+    fetchers.youtube_pacer = Pacer(30, 10, 600, sleep=clock.sleep, clock=clock)
+    for _ in range(3):
+        fetchers.fetch("https://blog.example.org/p", "https://blog.example.org/p", "chrome")
+    assert clock.slept == []
+    fetchers.fetch(VIDEO, VIDEO, "youtube")
+    fetchers.fetch(VIDEO, VIDEO, "youtube")
+    assert clock.slept == [30]

@@ -8,11 +8,12 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from backlog_brain import jobs
 from backlog_brain.capture import CaptureRequest, capture
+from backlog_brain.fetchers import FetchBlockedError
 from backlog_brain.llm import LLMAuthError, RefusedError, TemporaryLLMError
 from backlog_brain.models import Source
 from backlog_brain.worker import WorkerStoppedError, run_worker
 from tests.conftest import scalar
-from tests.fakes import FakeLLM, make_services
+from tests.fakes import FakeLLM, FakeTranscripts, FakeWeb, json_response, make_services
 
 pytestmark = pytest.mark.db
 
@@ -114,3 +115,54 @@ def test_jobs_left_running_by_a_dead_worker_are_requeued(
     assert report.requeued_stale == 1
     assert report.done == 1
     assert job_row(db, item_id)[0] == "done"
+
+
+def test_a_youtube_block_stops_the_worker_and_keeps_videos_waiting(
+    session_factory, db: Engine, db_url: str
+) -> None:
+    chat = save_chat(session_factory, 1)
+    with session_factory.begin() as s:
+        videos = [
+            capture(
+                s,
+                CaptureRequest(
+                    url=f"https://www.youtube.com/watch?v=aaaaaaaaaa{n}", source=Source.YOUTUBE
+                ),
+                actor="test",
+            ).item_id
+            for n in range(3)
+        ]
+    web = FakeWeb(
+        {"www.youtube.com/oembed": json_response({"title": "A talk", "author_name": "C"})}
+    )
+    llm = FakeLLM()
+    blocked = FakeTranscripts(error=FetchBlockedError("YouTube is refusing"))
+    services = make_services(db_url, web=web, llm=llm, transcripts=blocked)
+
+    report = run_worker(session_factory, services, once=True)
+
+    assert report.blocked == "YouTube is refusing"
+    assert (report.done, report.retrying, report.failed) == (1, 0, 0)  # just the chat
+    assert len(llm.calls) == 1  # no paid card for a blocked video
+    assert len([r for r in web.requests if r.url.path == "/oembed"]) == 1  # stopped at the first
+    assert job_row(db, chat)[0] == "done"
+    for video in videos:
+        assert job_row(db, video) == ("queued", 0, False)  # still waiting, no attempt used up
+    assert (
+        scalar(db, "SELECT count(*) FROM items WHERE source = 'youtube' AND enriched_at IS NULL")
+        == 3
+    )
+    payload = scalar(
+        db, "SELECT payload FROM events WHERE type = 'fetch_failed' AND item_id = :i", i=videos[0]
+    )
+    assert isinstance(payload, dict)
+    assert (payload["blocked"], payload["will_retry"]) == (True, True)
+
+    # later, once YouTube answers again, the same queue simply continues
+    from backlog_brain.fetchers import Snippet
+
+    services = make_services(
+        db_url, web=web, llm=llm, transcripts=FakeTranscripts([Snippet("hello", 0, 60)])
+    )
+    again = run_worker(session_factory, services, once=True)
+    assert (again.done, again.blocked) == (3, None)

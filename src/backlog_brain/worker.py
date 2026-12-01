@@ -5,6 +5,7 @@ Claiming uses FOR UPDATE SKIP LOCKED, so several workers can run side by side. O
 * temporary error          -> job re-queued with exponential backoff (jobs.fail)
 * permanent error/refusal  -> job failed now; `backlog enrich --retry-failed` re-queues it
 * bad credentials          -> job handed back untouched and the worker stops (nothing burned)
+* site refuses everything  -> same: job handed back, worker stops, try again later (D33)
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from backlog_brain import jobs
 from backlog_brain.enrich import EnrichOutcome, Services, enrich_item
 from backlog_brain.events import EventType, record_event
+from backlog_brain.fetchers import FetchBlockedError
 from backlog_brain.llm import EnrichmentError, LLMAuthError
 
 STALE_AFTER_SECONDS = 15 * 60
@@ -35,6 +37,7 @@ class WorkerReport:
     retrying: int = 0
     failed: int = 0
     requeued_stale: int = 0
+    blocked: str | None = None  # why the worker stopped early, if a site blocked it
 
     @property
     def processed(self) -> int:
@@ -55,7 +58,7 @@ def run_worker(
     on_result: Callable[[int, str, EnrichOutcome | None, str | None], None] | None = None,
     sleep: Callable[[float], None] = time.sleep,
 ) -> WorkerReport:
-    """Run until the queue is empty (`once`), `max_jobs` are processed, or forever."""
+    """Run until the queue is empty (`once`), `max_jobs` are done, a site blocks us, or forever."""
     me = worker_id()
     report = WorkerReport()
     with session_factory.begin() as session:
@@ -81,6 +84,11 @@ def run_worker(
             with session_factory.begin() as session:
                 jobs.release(session, job.id)
             raise WorkerStoppedError(str(exc)) from exc
+        except FetchBlockedError as exc:
+            with session_factory.begin() as session:
+                jobs.release(session, job.id)
+            report.blocked = str(exc)
+            break
         except Exception as exc:
             permanent = isinstance(exc, EnrichmentError) and exc.permanent
             message = f"{type(exc).__name__}: {exc}"[:2000]

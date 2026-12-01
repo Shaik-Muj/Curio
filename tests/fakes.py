@@ -7,11 +7,12 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 import httpx2
+from pydantic import BaseModel
 
 from backlog_brain.config import PROJECT_ROOT, Settings
 from backlog_brain.enrich import Services
 from backlog_brain.fetchers import Fetchers, Snippet, TranscriptUnavailableError
-from backlog_brain.llm import Enrichment
+from backlog_brain.llm import ClusterName, Enrichment
 from backlog_brain.prompts import PromptTemplates
 
 ARTICLE_HTML = """<!doctype html>
@@ -56,14 +57,22 @@ class FakeLLM:
         self.card = card
         self.error = error
         self.calls: list[tuple[str, str]] = []
+        self.cluster_names: list[ClusterName] = []  # answers in order; then "Topic 1", "Topic 2"...
 
     def params(self) -> dict[str, object]:
         return {"effort": "low", "max_tokens": 4096}
 
-    def complete(self, system: str, user: str) -> tuple[Enrichment, int | None, int | None]:
+    def complete(
+        self, system: str, user: str, schema: type[BaseModel]
+    ) -> tuple[Any, int | None, int | None]:
         self.calls.append((system, user))
         if self.error is not None:
             raise self.error
+        if schema is ClusterName:
+            if self.cluster_names:
+                return self.cluster_names.pop(0), 800, 40
+            n = len(self.calls)
+            return ClusterName(label=f"Topic {n}", description=f"About topic {n}."), 800, 40
         return self.card, 1200, 150
 
 
@@ -84,10 +93,15 @@ class FakeEmbedder:
 
 
 class FakeTranscripts:
-    def __init__(self, snippets: Sequence[Snippet] | None = None) -> None:
+    def __init__(
+        self, snippets: Sequence[Snippet] | None = None, error: Exception | None = None
+    ) -> None:
         self.snippets = snippets
+        self.error = error
 
     def fetch(self, video_id: str) -> Sequence[Snippet]:
+        if self.error is not None:
+            raise self.error
         if self.snippets is None:
             raise TranscriptUnavailableError("TranscriptsDisabled")
         return self.snippets

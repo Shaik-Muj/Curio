@@ -22,8 +22,15 @@ from backlog_brain.capture import IMPORT_JOB_PRIORITY
 from backlog_brain.config import Settings
 from backlog_brain.embeddings import Embedder, SentenceTransformerEmbedder
 from backlog_brain.events import EventType, record_event
-from backlog_brain.fetchers import Fetchers, FetchResult
-from backlog_brain.llm import LLM, AnthropicLLM, LLMResult, PermanentLLMError, complete_cached
+from backlog_brain.fetchers import FetchBlockedError, Fetchers, FetchResult, Pacer
+from backlog_brain.llm import (
+    LLM,
+    AnthropicLLM,
+    Enrichment,
+    LLMResult,
+    PermanentLLMError,
+    complete_cached,
+)
 from backlog_brain.models import Embedding, Item
 from backlog_brain.prompts import PromptTemplates
 
@@ -58,17 +65,29 @@ class Services:
         self.fetchers.close()
 
 
-def build_services(settings: Settings) -> Services:
+def build_llm(settings: Settings) -> LLM:
     key = settings.anthropic_api_key.get_secret_value() if settings.anthropic_api_key else None
+    return AnthropicLLM(
+        model=settings.enrich_model,
+        effort=settings.enrich_effort,
+        max_tokens=settings.enrich_max_tokens,
+        api_key=key,
+    )
+
+
+def build_services(settings: Settings) -> Services:
     return Services(
         settings=settings,
-        fetchers=Fetchers.create(settings.fetch_timeout_seconds, settings.fetch_max_bytes),
-        llm=AnthropicLLM(
-            model=settings.enrich_model,
-            effort=settings.enrich_effort,
-            max_tokens=settings.enrich_max_tokens,
-            api_key=key,
+        fetchers=Fetchers.create(
+            settings.fetch_timeout_seconds,
+            settings.fetch_max_bytes,
+            Pacer(
+                settings.youtube_gap_seconds,
+                settings.youtube_pause_every,
+                settings.youtube_pause_seconds,
+            ),
         ),
+        llm=build_llm(settings),
         embedder=SentenceTransformerEmbedder(settings.embedding_model),
     )
 
@@ -116,7 +135,11 @@ def enrich_item(
     # 1. fetch, when there is no content yet (Claude chats already carry their transcript)
     fetch_note = "not needed"
     if snap.source != "claude" and snap.raw_content is None:
-        result = services.fetchers.fetch(snap.url, snap.canonical_url, snap.source)
+        try:
+            result = services.fetchers.fetch(snap.url, snap.canonical_url, snap.source)
+        except FetchBlockedError as exc:  # no card from a title alone: keep the item waiting
+            _log_blocked(session_factory, snap, str(exc), actor)
+            raise
         snap = _save_fetch(session_factory, snap, result, actor)
         fetch_note = "fetched" if result.ok else f"degraded: {result.error or 'no content'}"
         events.append(EventType.CONTENT_FETCHED if result.ok else EventType.FETCH_FAILED)
@@ -125,7 +148,9 @@ def enrich_item(
     templates = services.prompt_templates()
     content, truncated = _content_for_prompt(snap.raw_content, services.settings.enrich_max_chars)
     user_prompt = templates.render_user(**_placeholders(snap, content, truncated))
-    llm_result = complete_cached(session_factory, services.llm, templates.system, user_prompt)
+    llm_result = complete_cached(
+        session_factory, services.llm, templates.system, user_prompt, Enrichment
+    )
     card = _save_card(session_factory, snap, llm_result, templates.version, truncated, actor)
     events.append(EventType.ENRICHED)
 
@@ -199,6 +224,20 @@ def _snapshot(item: Item) -> _Snapshot:
     )
 
 
+def _log_blocked(
+    session_factory: sessionmaker[Session], snap: _Snapshot, error: str, actor: str
+) -> None:
+    with session_factory.begin() as session:
+        record_event(
+            session,
+            EventType.FETCH_FAILED,
+            actor=actor,
+            item_id=snap.id,
+            entity_id=snap.entity_id,
+            payload={"error": error, "blocked": True, "will_retry": True},
+        )
+
+
 def _save_fetch(
     session_factory: sessionmaker[Session], snap: _Snapshot, result: FetchResult, actor: str
 ) -> _Snapshot:
@@ -235,12 +274,12 @@ def _save_fetch(
 def _save_card(
     session_factory: sessionmaker[Session],
     snap: _Snapshot,
-    result: LLMResult,
+    result: LLMResult[Enrichment],
     prompt_version: str,
     truncated: bool,
     actor: str,
 ) -> dict[str, Any]:
-    card = result.enrichment
+    card = result.answer
     summary = "\n".join(_clean_lines(card.summary_lines)[:3])
     tags = normalize_tags(card.tags)
     duration = snap.content_meta.get("duration_seconds")

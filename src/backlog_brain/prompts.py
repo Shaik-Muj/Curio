@@ -1,4 +1,6 @@
-"""Prompt templates for enrichment, loaded from the repo's `prompts/` folder (user-tunable).
+"""Prompt templates, loaded from the repo's `prompts/` folder (user-tunable).
+
+Each prompt is a pair of files: `<name>_system.md` and `<name>_user.md`.
 
 Templates use `string.Template` syntax (`$name`), so prompts can contain braces/JSON freely.
 """
@@ -10,8 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from string import Template
 
-SYSTEM_FILE = "enrich_system.md"
-USER_FILE = "enrich_user.md"
+ENRICH = "enrich"
+CLUSTER = "cluster"
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,13 +22,14 @@ class PromptTemplates:
     user: str
 
     @classmethod
-    def load(cls, directory: Path) -> PromptTemplates:
-        missing = [n for n in (SYSTEM_FILE, USER_FILE) if not (directory / n).is_file()]
+    def load(cls, directory: Path, name: str = ENRICH) -> PromptTemplates:
+        system_file, user_file = f"{name}_system.md", f"{name}_user.md"
+        missing = [n for n in (system_file, user_file) if not (directory / n).is_file()]
         if missing:
             raise FileNotFoundError(f"missing prompt file(s) in {directory}: {', '.join(missing)}")
         return cls(
-            system=(directory / SYSTEM_FILE).read_text(encoding="utf-8").strip(),
-            user=(directory / USER_FILE).read_text(encoding="utf-8").strip(),
+            system=(directory / system_file).read_text(encoding="utf-8").strip(),
+            user=(directory / user_file).read_text(encoding="utf-8").strip(),
         )
 
     @property

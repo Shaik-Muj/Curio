@@ -1,4 +1,4 @@
-"""Claude Haiku enrichment call: structured output, error classification, and a response cache.
+"""Claude Haiku calls: structured output, error classification, and a response cache.
 
 Uses `client.messages.parse()` with a Pydantic model (structured outputs), adaptive thinking
 (Haiku 5.5's default) with `output_config.effort`. Haiku 5.5 has no server-side refusal
@@ -28,6 +28,13 @@ class Enrichment(BaseModel):
     tags: list[str] = Field(description="3 to 6 lowercase topic tags")
     est_minutes: int = Field(description="Minutes to read or watch it in full, at least 1")
     why_saved_guess: str = Field(description='One sentence starting with "Probably"')
+
+
+class ClusterName(BaseModel):
+    """Phase 3: what Haiku answers for one topic pile (wording in prompts/cluster_*.md)."""
+
+    label: str = Field(description="Topic name of 2 to 5 words")
+    description: str = Field(description="One plain sentence of at most 20 words")
 
 
 # ---------------------------------------------------------------------------- errors
@@ -67,7 +74,9 @@ class LLM(Protocol):
 
     def params(self) -> dict[str, object]: ...
 
-    def complete(self, system: str, user: str) -> tuple[Enrichment, int | None, int | None]: ...
+    def complete[T: BaseModel](
+        self, system: str, user: str, schema: type[T]
+    ) -> tuple[T, int | None, int | None]: ...
 
 
 class AnthropicLLM:
@@ -97,7 +106,9 @@ class AnthropicLLM:
                 raise LLMAuthError(f"no Anthropic credentials found ({exc})") from exc
         return self._client
 
-    def complete(self, system: str, user: str) -> tuple[Enrichment, int | None, int | None]:
+    def complete[T: BaseModel](
+        self, system: str, user: str, schema: type[T]
+    ) -> tuple[T, int | None, int | None]:
         client = self._get_client()
         try:
             response = client.messages.parse(
@@ -105,7 +116,7 @@ class AnthropicLLM:
                 max_tokens=self.max_tokens,
                 system=system,
                 messages=[{"role": "user", "content": user}],
-                output_format=Enrichment,
+                output_format=schema,
                 output_config={"effort": self.effort},
             )
         except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as exc:
@@ -153,15 +164,15 @@ def _strip_nul(value: Any) -> Any:
 
 
 @dataclass(frozen=True, slots=True)
-class LLMResult:
-    enrichment: Enrichment
+class LLMResult[T: BaseModel]:
+    answer: T
     cache_hit: bool
     model: str
     input_tokens: int | None
     output_tokens: int | None
 
 
-def cache_key(llm: LLM, system: str, user: str) -> str:
+def cache_key(llm: LLM, system: str, user: str, schema: type[BaseModel]) -> str:
     """Everything that shapes the answer: model, params, both prompts, and the output schema."""
     material = json.dumps(
         {
@@ -169,7 +180,7 @@ def cache_key(llm: LLM, system: str, user: str) -> str:
             "params": llm.params(),
             "system": system,
             "user": user,
-            "schema": Enrichment.model_json_schema(),
+            "schema": schema.model_json_schema(),
         },
         sort_keys=True,
         ensure_ascii=False,
@@ -177,33 +188,33 @@ def cache_key(llm: LLM, system: str, user: str) -> str:
     return hashlib.sha256(material.encode()).hexdigest()
 
 
-def complete_cached(
-    session_factory: sessionmaker[Session], llm: LLM, system: str, user: str
-) -> LLMResult:
-    key = cache_key(llm, system, user)
+def complete_cached[T: BaseModel](
+    session_factory: sessionmaker[Session], llm: LLM, system: str, user: str, schema: type[T]
+) -> LLMResult[T]:
+    key = cache_key(llm, system, user, schema)
     with session_factory() as session:
         row = session.scalars(select(LlmCache).where(LlmCache.key == key)).one_or_none()
         if row is not None:
             return LLMResult(
-                Enrichment.model_validate(row.response),
+                schema.model_validate(row.response),
                 True,
                 row.model,
                 row.input_tokens,
                 row.output_tokens,
             )
-    enrichment, input_tokens, output_tokens = llm.complete(system, user)
+    answer, input_tokens, output_tokens = llm.complete(system, user, schema)
     # Postgres JSONB/text can't hold NUL characters; scrub them from the answer before storing.
-    enrichment = Enrichment.model_validate(_strip_nul(enrichment.model_dump()))
+    answer = schema.model_validate(_strip_nul(answer.model_dump()))
     with session_factory.begin() as session:
         session.execute(
             pg_insert(LlmCache)
             .values(
                 key=key,
                 model=llm.model,
-                response=enrichment.model_dump(),
+                response=answer.model_dump(),
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
             )
             .on_conflict_do_nothing(index_elements=[LlmCache.key])
         )
-    return LLMResult(enrichment, False, llm.model, input_tokens, output_tokens)
+    return LLMResult(answer, False, llm.model, input_tokens, output_tokens)

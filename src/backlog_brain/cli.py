@@ -6,19 +6,27 @@ import zipfile
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
-from backlog_brain import jobs
+from backlog_brain import clustering, jobs
 from backlog_brain.config import get_settings
 from backlog_brain.db import make_engine, make_session_factory
-from backlog_brain.enrich import EnrichOutcome, build_services, enqueue_all, enrich_item
+from backlog_brain.enrich import (
+    EnrichOutcome,
+    build_llm,
+    build_services,
+    enqueue_all,
+    enrich_item,
+)
+from backlog_brain.fetchers import FetchBlockedError
 from backlog_brain.importers import (
     ImportRecord,
     ImportReport,
@@ -230,6 +238,8 @@ def worker(
         f"worker: model [bold]{settings.enrich_model}[/bold] (effort {settings.enrich_effort}), "
         f"embeddings {settings.embedding_model}" + ("" if once else "; Ctrl+C to stop")
     )
+    if services.fetchers.youtube_pacer is not None:
+        services.fetchers.youtube_pacer.on_pause = _print_pause
     try:
         with _session_factory() as factory:
             report = run_worker(
@@ -248,6 +258,11 @@ def worker(
         return
     finally:
         services.close()
+    if report.blocked:
+        console.print(
+            f"[yellow]Stopped early:[/yellow] {report.blocked}. Nothing was lost: the remaining "
+            "items are still waiting. Try again later, e.g. tomorrow."
+        )
     if report.requeued_stale:
         console.print(
             f"[dim]re-queued {report.requeued_stale} job(s) left by a stopped worker[/dim]"
@@ -256,6 +271,13 @@ def worker(
         f"[bold]{report.done} done[/bold], {report.retrying} will retry, "
         f"[red]{report.failed} failed[/red]"
         + ("   (retry failed ones with: backlog enrich --retry-failed)" if report.failed else "")
+    )
+
+
+def _print_pause(seconds: float) -> None:
+    console.print(
+        f"[dim]taking a {seconds / 60:.0f} min break so YouTube doesn't block us "
+        "(Ctrl+C stops safely)[/dim]"
     )
 
 
@@ -313,7 +335,7 @@ def enrich(
     except LLMAuthError as exc:
         console.print(f"[red]{exc}[/red]\n{_AUTH_HELP}")
         raise typer.Exit(1) from exc
-    except EnrichmentError as exc:
+    except (EnrichmentError, FetchBlockedError) as exc:
         console.print(f"[red]Could not enrich item {item}:[/red] {exc}")
         raise typer.Exit(1) from exc
     finally:
@@ -339,6 +361,154 @@ def _print_card(o: EnrichOutcome) -> None:
         ]
     )
     console.print(Panel(body, title=f"#{o.item_id} {o.title or '(no title)'}", expand=False))
+
+
+@app.command()
+def cluster(
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Show the groups only: nothing is named, saved or paid."),
+    ] = False,
+    incremental: Annotated[
+        bool,
+        typer.Option("--incremental", help="Only place new items into the existing groups."),
+    ] = False,
+    min_size: Annotated[
+        int | None, typer.Option("--min-size", min=2, help="Smallest allowed group.")
+    ] = None,
+    selection: Annotated[
+        Literal["eom", "leaf"] | None,
+        typer.Option("--selection", help="eom: few broad groups; leaf: more, finer ones."),
+    ] = None,
+    umap_dims: Annotated[
+        int | None, typer.Option("--umap-dims", min=0, help="0 = don't use UMAP.")
+    ] = None,
+) -> None:
+    """Sort everything into topic groups (full rebuild) and name them with Claude Haiku.
+
+    The options default to the CLUSTER_* settings in .env.
+    """
+    settings = get_settings()
+    model = settings.embedding_model
+    if incremental:
+        if dry_run or min_size is not None or selection or umap_dims is not None:
+            console.print("[bold]--incremental[/bold] can't be combined with other options.")
+            raise typer.Exit(2)
+        with _session_factory() as factory:
+            joined = clustering.join_new(factory, model)
+        _print_joined(joined)
+        return
+
+    params = clustering.Params.from_settings(
+        settings, min_size=min_size, selection=selection, umap_dims=umap_dims
+    )
+    with _session_factory() as factory:
+        if dry_run:
+            report = clustering.preview(factory, model, params)
+        else:
+            try:
+                report = clustering.rebuild(
+                    factory, build_llm(settings), settings.prompts_dir, model, params
+                )
+            except (clustering.ClusterError, FileNotFoundError) as exc:
+                console.print(f"[red]Nothing was saved:[/red] {exc}")
+                raise typer.Exit(1) from exc
+    _print_rebuild(report, dry_run)
+
+
+def _print_rebuild(report: clustering.RebuildReport, dry_run: bool) -> None:
+    console.print(f"[dim]{report.method}[/dim]", highlight=False)
+    if not report.groups:
+        console.print("No groups found: too few items, or nothing similar enough.")
+    for n, group in enumerate(report.groups, start=1):
+        if dry_run:
+            console.print(
+                f"\n[bold]Group {n}[/bold] ({len(group.docs)} items)"
+                + (f" = saved group #{group.cluster_id} {_text(group.label)}"
+                   if group.cluster_id else "")
+            )  # fmt: skip
+            _print_titles(doc.title for doc in group.docs)
+        else:
+            console.print(
+                f"[bold]#{group.cluster_id} {_text(group.label)}[/bold] "
+                f"({len(group.docs)} items)  [dim]{_text(group.description, '')}[/dim]"
+            )
+    if dry_run and report.ungrouped:
+        console.print(f"\n[bold]Ungrouped[/bold] ({len(report.ungrouped)} items)")
+        _print_titles(doc.title for doc in report.ungrouped)
+    removed = f", {len(report.removed)} gone" if report.removed else ""
+    console.print(
+        f"\n[bold]{len(report.groups)} groups[/bold] ({report.kept} kept, "
+        f"{report.created} new{removed}), {len(report.ungrouped)} ungrouped"
+        + ("   [yellow]preview only, nothing saved[/yellow]" if dry_run else "")
+    )
+    if not dry_run:
+        console.print(
+            f"[dim]naming: {report.naming_calls} paid call(s), "
+            f"{report.input_tokens}+{report.output_tokens} tokens[/dim]"
+        )
+    if report.naming_error:
+        console.print(
+            f"[yellow]Some groups could not be named:[/yellow] {_text(report.naming_error)}\n"
+            "The groups are saved. Run [bold]backlog cluster[/bold] again to name them."
+        )
+
+
+def _print_joined(report: clustering.JoinReport) -> None:
+    if not report.has_clusters:
+        console.print("There are no groups yet. Run [bold]backlog cluster[/bold] first.")
+        return
+    for j in report.joined:
+        console.print(
+            f"[green]joined[/green] #{j.cluster_id} {_text(j.label)}: "
+            f"{_text(j.doc.title, '(no title)')} [dim]({j.similarity:.2f})[/dim]"
+        )
+    console.print(
+        f"[bold]{len(report.joined)} joined[/bold], {len(report.waiting)} not close enough to any "
+        "group (they wait for the next full [bold]backlog cluster[/bold])"
+    )
+
+
+def _print_titles(titles: Iterable[str | None]) -> None:
+    for title in titles:
+        console.print(f"   {_text(title, '(no title)')}", highlight=False)
+
+
+def _text(value: str | None, missing: str = "(no name)") -> str:
+    """Saved text is not rich markup: "[red]" in a title must print as it is."""
+    return escape(value or missing)
+
+
+@app.command()
+def clusters(
+    items: Annotated[
+        bool, typer.Option("--items", help="Also list the items in each group.")
+    ] = False,
+) -> None:
+    """List the topic groups, largest first."""
+    with _session() as session:
+        result = clustering.list_clusters(session, get_settings().embedding_model)
+    if not result.clusters:
+        console.print("There are no groups yet. Run [bold]backlog cluster[/bold] first.")
+    table = Table(title="Topic groups")
+    table.add_column("#", justify="right")
+    table.add_column("topic", style="bold")
+    table.add_column("items", justify="right")
+    table.add_column("about")
+    for row in result.clusters:
+        table.add_row(str(row.id), _text(row.label), str(row.size), _text(row.description, ""))
+    if result.clusters:
+        console.print(table)
+    console.print(
+        f"ungrouped: [bold]{len(result.ungrouped)}[/bold]   "
+        f"not ready yet (no text or no card): {result.not_ready}"
+    )
+    if items:
+        for row in result.clusters:
+            console.print(f"\n[bold]#{row.id} {_text(row.label)}[/bold] ({row.size} items)")
+            _print_titles(row.titles)
+        console.print(f"\n[bold]Ungrouped[/bold] ({len(result.ungrouped)} items)")
+        _print_titles(result.ungrouped)
 
 
 @app.command()

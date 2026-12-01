@@ -1,15 +1,18 @@
 # Prompts
 
-These are the prompts the enrichment worker sends to Claude Haiku for every saved item. Edit
-them freely; they are read fresh on every run.
+These are the prompts sent to Claude Haiku: `enrich_*` by the worker for every saved item, and
+`cluster_*` by `backlog cluster` for every topic group that needs a name. Edit them freely; they
+are read fresh on every run.
 
 | File | What it is |
 |---|---|
 | `enrich_system.md` | The instructions: who the cards are for, and how to fill each field |
 | `enrich_user.md` | The per-item message, built from the placeholders below |
+| `cluster_system.md` | How to name a topic group |
+| `cluster_user.md` | The per-group message: `$count`, `$current_name`, `$taken_names`, `$members` |
 
 The answer's *shape* is fixed in code (`backlog_brain/llm.py`, class `Enrichment`): 3 summary
-lines, tags, est_minutes and why_saved_guess. So you never need to describe JSON here; tune the
+lines, tags, est_minutes and why_saved_guess (class `ClusterName`: label and description). So you never need to describe JSON here; tune the
 wording, tone and rules instead.
 
 ## Placeholders in `enrich_user.md`
