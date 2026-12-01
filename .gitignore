@@ -16,3 +16,6 @@ dist/
 # Real user exports are private: only the README is tracked.
 samples/**
 !samples/README.md
+
+# Personal study notes, kept out of the repo
+docs/CASE_STUDY.md
