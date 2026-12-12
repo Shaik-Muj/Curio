@@ -92,9 +92,12 @@ def session(session_factory: sessionmaker[Session]) -> Iterator[Session]:
         yield s
 
 
+LOCAL = "http://127.0.0.1"  # the API only answers to local host names
+
+
 @pytest.fixture
 def client(db: Engine, db_url: str) -> Iterator[TestClient]:
-    with TestClient(create_app(Settings(database_url=db_url))) as c:
+    with TestClient(create_app(Settings(database_url=db_url)), base_url=LOCAL) as c:
         yield c
 
 

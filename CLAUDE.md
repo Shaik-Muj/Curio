@@ -10,8 +10,9 @@ Record answers in SPEC §13 (Decisions) and keep §14 (Open questions) current.
 
 Current state: **Phase 2 (enrichment worker) is complete and verified on real data** (SPEC §12,
 D24–D31). The user's `ANTHROPIC_API_KEY` is in `.env`. Phase 1 is complete; the Claude
-*projects* import is deferred (D21). **Phase 3 (topic clustering) is complete**; its first real run
-(D37) is a draft on 56 items, to be redone once the YouTube backlog is in. Phases 4 (cluster briefs)
+*projects* import is deferred (D21). **Phase 3 (topic clustering) is complete** (D37: re-sorted on 2026-12-12
+after the YouTube backlog was read, 9 groups over 148 items). **The local web page is
+built** (D39): `backlog serve`, then open http://127.0.0.1:8000. Phases 4 (cluster briefs)
 and 5 (MCP server) are scoped in SPEC §12 and not started; ask before starting, and about anything
 their scope doesn't cover.
 
@@ -39,7 +40,7 @@ their scope doesn't cover.
 uv sync                                    # install/refresh deps from uv.lock
 docker compose up -d                       # Postgres 16 + pgvector on 127.0.0.1:5433
 uv run alembic upgrade head                # apply migrations to DATABASE_URL
-uv run backlog serve                       # API on http://127.0.0.1:8000 (OpenAPI UI at /docs)
+uv run backlog serve                       # the page at http://127.0.0.1:8000 (API docs at /docs)
 Invoke-RestMethod -Method Post http://127.0.0.1:8000/capture -ContentType application/json `
   -Body '{"url": "https://youtu.be/dQw4w9WgXcQ", "source": "manual", "note": "why I saved it"}'
 uv run backlog import claude samples/claude/conversations.json   # or the conversations-000.zip
@@ -52,6 +53,7 @@ uv run backlog worker --once               # enrich everything queued, then exit
 uv run backlog enrich --item 3             # enrich one item now and print its card
 uv run backlog enrich --all                # re-queue every item (after editing prompts/)
 uv run backlog enrich --retry-failed       # re-queue failed enrich jobs
+uv run backlog enrich --redo-blocked       # re-queue cards made from the title during a block
 uv run backlog cluster --dry-run           # preview topic groups: free, saves nothing
 uv run backlog cluster                     # rebuild and name the groups (Haiku, cached)
 uv run backlog cluster --incremental       # place new items into existing groups (free)
@@ -75,7 +77,10 @@ src/backlog_brain/
   jobs.py        Postgres job queue: enqueue / claim (FOR UPDATE SKIP LOCKED) / complete / fail
   events.py      record_event(): append-only event log
   stats.py       counts for `backlog stats`
-  api.py         FastAPI app factory (POST /capture, GET /healthz)
+  api.py         FastAPI app factory: POST /capture, GET /healthz, the page (GET /, /static) and
+                 /api/* for it; only local host names, cross-site browser writes refused (D39)
+  library.py     web page read side: overview(), list_items(), set_status() (status_changed event)
+  web/           the page: index.html, app.css, app.js (plain JS, no build step), fonts/ (OFL)
   cli.py         Typer app `backlog`
   importers/     pure parsers (file -> ImportRecord) + run_import() driver
   fetchers.py    Phase 2: article (trafilatura) / YouTube / X fetchers; degrade, except that a real
@@ -142,6 +147,11 @@ Write path: `source file -> parser -> ImportRecord -> capture()`, or `POST /capt
   pacing, never work around a block (no proxies), and check every few items, not every batch.
 - Clustering: sklearn and umap are imported lazily (slow). A rebuild never wipes saved groups when it
   finds none. Cluster ids are stable on purpose (D35): don't delete and re-create clusters.
+- Web page: app.js builds the DOM with `h()` and text nodes, never `innerHTML` (titles and
+  summaries come from the web); no inline script or style (the CSP forbids it). The page never
+  starts the worker. API tests use `base_url="http://127.0.0.1"` because other host names get 400.
+  The look is the user's design (D40): fonts are bundled, never loaded from a CDN; a topic's colour
+  comes from its id. Check visual changes with headless-Chrome screenshots, not only tests.
 - Phase 2 tests use the fakes in `tests/fakes.py` (`httpx2.MockTransport` web, FakeLLM,
   FakeEmbedder, FakeTranscripts). Live checks against public pages are fine manually, never in
   pytest.

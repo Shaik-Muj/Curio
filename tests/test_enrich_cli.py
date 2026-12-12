@@ -69,6 +69,7 @@ def test_enrich_item_prints_the_card(runner, db: Engine, db_url, monkeypatch) ->
 def test_enrich_needs_exactly_one_option(runner) -> None:
     assert runner.invoke(cli.app, ["enrich"]).exit_code == 2
     assert runner.invoke(cli.app, ["enrich", "--all", "--retry-failed"]).exit_code == 2
+    assert runner.invoke(cli.app, ["enrich", "--all", "--redo-blocked"]).exit_code == 2
 
 
 def test_enrich_all_and_worker_once(runner, db: Engine, db_url, monkeypatch) -> None:

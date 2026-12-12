@@ -9,11 +9,12 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -183,10 +184,38 @@ def enrich_item(
     )
 
 
+# Errors a fetcher recorded when the site refused us. Before the worker learned to stop on a
+# block (D33), such items got a card made from the title alone (SPEC §14 Q9).
+_BLOCKED_ERRORS = ("IpBlocked", "RequestBlocked")
+
+
 def enqueue_all(session: Session) -> int:
     """Queue an enrich job for every item (skipping items that already have one waiting)."""
+    return _enqueue(session, session.scalars(select(Item.id).order_by(Item.id)))
+
+
+def enqueue_blocked(session: Session) -> int:
+    """Queue again the items whose card was made from the title while a site was blocking us.
+
+    Only items that still have no text: once one is read properly it is never picked again, and
+    items that simply have no captions are left alone. Returns how many were queued.
+    """
+    error = Item.content_meta["error"].astext
+    ids = session.scalars(
+        select(Item.id)
+        .where(
+            Item.enriched_at.is_not(None),
+            func.btrim(func.coalesce(Item.raw_content, "")) == "",
+            or_(*(error.contains(name, autoescape=True) for name in _BLOCKED_ERRORS)),
+        )
+        .order_by(Item.id)
+    )
+    return _enqueue(session, ids)
+
+
+def _enqueue(session: Session, item_ids: Iterable[int]) -> int:
     queued = 0
-    for item_id in session.scalars(select(Item.id).order_by(Item.id)):
+    for item_id in item_ids:
         job_id = jobs.enqueue(
             session,
             jobs.ENRICH,

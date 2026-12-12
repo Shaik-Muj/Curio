@@ -2,8 +2,9 @@
 
 Status: **Phase 1 complete** (Claude *projects* import deferred, D21). **Phase 2 (enrichment)
 complete and verified on real data**: the user's 4 Claude chats were enriched with
-claude-haiku-5-5 for about ₹0.15 in total (§12).
-Last updated 2026-11-29.
+claude-haiku-5-5 for about ₹0.15 in total (§12). **Phase 3 (topic clustering) complete.** A
+local web page shows the library (D39, redesigned D40).
+Last updated 2026-12-12.
 
 This document captures the plan. Everything marked **(user)** came from the original brief or a
 direct answer. Everything marked **(default)** is a choice made while implementing that the user
@@ -188,7 +189,8 @@ Event types defined so far:
 | `enrich_failed` | an enrich job failed (it may be retried) | job_id, attempt, error, will_retry |
 | `clusters_rebuilt` | `backlog cluster` saved a full rebuild (Phase 3) | method, embedding_model, clusters, ungrouped (entity ids), kept, removed, naming (calls, tokens, error) |
 | `cluster_joined` | `backlog cluster --incremental` placed a new entity | cluster_id, similarity, needed |
-| `status_changed`, `brief_generated`, `entity_merged` | Phase 4+ | to be defined with their phase |
+| `status_changed` | an item's status changed, e.g. "Mark as done" on the web page (D39) | from, to |
+| `brief_generated`, `entity_merged` | Phase 4+ | to be defined with their phase |
 
 Source-specific metadata lives in the `captured` payload rather than a new `items` column
 **(default)**. If the librarian needs to query it often, promote it to an `items.source_meta jsonb`
@@ -332,6 +334,35 @@ Site rules:
 - `GET /healthz` returns `{"status": "ok"}` after a DB round-trip.
 - **(default)** Phase 1 has no auth. The server binds to `127.0.0.1`. A bearer token must be added
   before any cloud deploy (§14).
+- **(default, D39)** Requests must name a local host (`127.0.0.1`, `localhost` or `API_HOST`);
+  anything else gets **400**, which stops DNS rebinding. A browser write sent from another website
+  (an `Origin` that isn't this server) gets **403**. Scripts and curl send no `Origin` and are not
+  affected.
+
+### Local web page (D39)
+
+`GET /` serves one page: plain HTML, CSS and JavaScript from `src/backlog_brain/web/`, with no build
+step and a strict Content-Security-Policy. It reads and writes only through:
+
+- `GET /api/overview`: totals, topics (number, count, done, minutes left, sources, and `parts`: counts and
+  minutes per source and status, so the page can filter its topic tiles without asking again), the
+  loose pile (count and the 5 newest) and the waiting pile (queued, title only, not read, sources).
+- `GET /api/items?topic=ID | place=loose|waiting, q, source, status=open|done|all, limit, offset`:
+  cards. `q` must match every word somewhere in title, summary, note, tags or link (`%` and `_`
+  are literal). A topic lists its most central items first; other lists are newest first. Each
+  page also returns counts per source (ignoring the source filter), per status (`open`, `done`,
+  `all`, ignoring the status filter) and the minutes left to read, for the page's pills and tabs.
+- `POST /api/items/{id}/status` with `{"status": "consumed"}`: "Mark as done", and undo. It logs a
+  `status_changed` event; setting the status an item already has changes nothing.
+- "Save a link" uses `POST /capture` with source `manual`.
+
+Every item is in exactly one place: a topic, "not in a topic yet" (read, in no cluster) or
+"waiting to be read" (not ready in the D34 sense). The page never starts the worker: YouTube
+batches stay a command (D33).
+
+The look follows the user's own design (D40). Its fonts (Bricolage Grotesque, JetBrains Mono) are
+bundled in `web/fonts/` under the SIL Open Font License, with the licence texts beside them, so
+the page loads nothing from the internet.
 
 ## 7. Importers (user: each idempotent, safe to re-run)
 
@@ -355,11 +386,12 @@ Chrome **Reading List** is not part of the bookmarks HTML export and needs its o
 ```
 backlog import {claude|chrome|youtube|urls} …
 backlog stats                  # counts by source × status, entities, jobs, enriched, embeddings
-backlog serve                  # run the API (uvicorn) on API_HOST:API_PORT
+backlog serve                  # the local page + API on API_HOST:API_PORT (http://127.0.0.1:8000)
 backlog worker [--once] [--max-jobs N]   # process enrich jobs (Phase 2)
 backlog enrich --item ID       # enrich one item now and print its card (prompt tuning, D27)
 backlog enrich --all           # queue every item again (e.g. after editing prompts/, D27)
 backlog enrich --retry-failed  # queue failed enrich jobs again (user)
+backlog enrich --redo-blocked  # queue again cards made from the title during a block (D41)
 backlog cluster [--dry-run] [--min-size N] [--selection eom|leaf] [--umap-dims N]   # full rebuild
 backlog cluster --incremental  # only place new entities into existing groups (free, no Claude)
 backlog clusters [--items]     # list groups, largest first
@@ -376,7 +408,7 @@ place (`backlog_brain.config.Settings`). Phase 1 keys: `POSTGRES_USER`, `POSTGRE
 (BAAI/bge-small-en-v1.5), `EMBED_CONTENT_CHARS` (2000), `FETCH_TIMEOUT_SECONDS` (20),
 `FETCH_MAX_BYTES` (5000000), `WORKER_POLL_SECONDS` (2), `YOUTUBE_GAP_SECONDS` (30),
 `YOUTUBE_PAUSE_EVERY` (10), `YOUTUBE_PAUSE_SECONDS` (600, the maximum), `PROMPTS_DIR` (repo
-`prompts/`). Phase 3 keys: `CLUSTER_MIN_SIZE` (3), `CLUSTER_MIN_SAMPLES` (1),
+`prompts/`). Phase 3 keys: `CLUSTER_MIN_SIZE` (4), `CLUSTER_MIN_SAMPLES` (1),
 `CLUSTER_SELECTION` (leaf), `CLUSTER_UMAP_DIMS` (0 = off), `CLUSTER_UMAP_NEIGHBORS` (5),
 `CLUSTER_SEED` (42).
 
@@ -419,7 +451,8 @@ Sample data **(user)**: synthetic Chrome/YouTube fixtures now; real exports go i
 | 3 | Topic clustering (user, scoped below) | complete; first real run 2026-12-01 (a draft on 56 items; redo once the YouTube backlog is in) |
 | 4 | Synthesized briefs per cluster; not Sonnet, model TBD (user, scoped below) | planned |
 | 5 | MCP server (FastMCP), stdio + streamable HTTP (user, scoped below) | planned |
-| 6+ | **Librarian (proposed):** entity merging/dedupe, stale-item follow-ups, weekly "what I learned" notes, more importers (X API, Chrome Reading List). Optional web UI | proposed, not confirmed |
+| UI | Local web page: topics, lists, word search, mark as done, save a link (user, D39) | complete 2026-12-07; redesigned 2026-12-08 (D40) |
+| 6+ | **Librarian (proposed):** entity merging/dedupe, stale-item follow-ups, weekly "what I learned" notes, more importers (X API, Chrome Reading List) | proposed, not confirmed |
 
 ### Phases 3–5 as scoped by the user (2026-11-29)
 
@@ -458,7 +491,26 @@ the full result when 6 random items are dropped, mean of 15 tries; 1.0 = identic
 | UMAP 10d + HDBSCAN eom, min size ≥ 4 | almost always 2 (38, 18) | 0 | not run |
 
 Changing only UMAP's seed gives 0.4–0.8 agreement with itself in leaf mode. So UMAP is built in but
-off by default; re-measure once the YouTube backlog is in.
+off by default.
+
+Re-measured on 86 ready entities (2026-12-03, 47 of them videos; 8 items dropped per try):
+
+| Setting | Groups | Ungrouped | Steadiness |
+|---|---|---|---|
+| HDBSCAN eom, min size 3, no UMAP | 5 | 30 | 0.51 |
+| HDBSCAN leaf, min size 3, no UMAP | 7 (the 14-item self-improvement group splits) | 40 | 0.78 |
+| **HDBSCAN leaf, min size 4, no UMAP** | **6 (19, 16, 5, 5, 4, 4)** | **33** | **0.82** |
+| HDBSCAN leaf, min size 5, no UMAP | 4 | 34 | 0.76 |
+| UMAP 10d + HDBSCAN leaf, min size 4 / 5 | 12 / 7 | 9 / 0 | 0.55 / 0.64 |
+| UMAP 10d + HDBSCAN eom, min size 4 | 9 | 2 | 0.59 |
+
+Re-sorted on 148 ready entities (2026-12-12, after the YouTube backlog was read; previews only, no
+steadiness runs):
+
+| Setting | Groups | Ungrouped |
+|---|---|---|
+| **HDBSCAN leaf, min size 4, no UMAP** | **9 (19, 8, 7, 7, 6, 5, 5, 4, 4)** | **83** |
+| HDBSCAN leaf, min size 3, no UMAP | 14 (the extra 5 have 3 items each, one of them a mixed bag) | 72 |
 
 **Phase 4: synthesized briefs per cluster.**
 - **Model: not Sonnet** (user, D32). Choose between Haiku (recommended,
@@ -560,8 +612,11 @@ re-run of item 2 was a cache hit. Observation for tuning: an empty chat yields g
 | D34 | Only entities with real content behind their card are clustered (title-only cards are left out) | user |
 | D35 | A group keeps its old cluster id from Jaccard 0.5 up, measured only among entities that were in a cluster before, so growth alone never changes an id. Unmatched old clusters are deleted (their briefs survive with cluster_id NULL; the event keeps their label and size) | user (Jaccard), default (details) |
 | D36 | Incremental join threshold: a new entity must be at least as close to the centroid as the cluster's outermost 10% of members. Leave-one-out on real data: 0 of 40 went to a wrong group and 1 of 16 ungrouped items was pulled in. Joining runs only on `--incremental`, not in the worker | default |
-| D37 | Clustering settings: HDBSCAN `leaf`, min size 3, no UMAP (chosen over `eom` and over UMAP + `leaf` from the measured previews). First run: 4 groups (18, 14, 4, 4), 16 ungrouped, 4 naming calls (9,188 tokens in, 255 out). Re-measure, including UMAP, once the YouTube videos are in | user |
+| D37 | Clustering settings: HDBSCAN `leaf`, no UMAP (chosen over `eom` and over UMAP + `leaf` from the measured previews). Min size 3 on 56 items (2026-12-01: 4 groups, 16 ungrouped), changed to **4** on 86 items (2026-12-03: 6 groups, 33 ungrouped; all 4 old ids kept, 5 naming calls). Kept at **4** on 148 items (2026-12-12: 9 groups, 83 ungrouped; 5 old ids kept, 4 new, the 16-item mindset group split into three; 8 naming calls) | user |
 | D38 | Jev (TypeSafe's decision model) looked at and not used: it picks from given choices, so it can't find or name groups. Possible later use: placing items into existing groups, if D36's free method turns out poor | user asked; default |
+| D39 | Local web page at http://127.0.0.1:8000, served by `backlog serve`: plain HTML/CSS/JS, nothing new to install. Home (topics, loose and waiting piles), topic and filtered lists, word search, "Mark as done" (status `consumed`; undo restores the previous status; `status_changed` event), "Save a link" via `/capture`. Left out: a button that starts the next YouTube batch (stays a command, D33), topic briefs (Phase 4), search by meaning. Claude chats are shown, since the page is local. Mockup approved 2026-12-05, plan approved 2026-12-07 | user (scope), default (host and origin checks, CSP) |
+| D40 | Page redesigned to the user's own mockup (final version, 2026-12-08): dark page with one lime accent; "the shelf" on the home page draws one spine per saved thing (in a topic, not in a topic, waiting); a bright tile per topic (the colour follows the topic id, so it never changes; topics are numbered 01, 02 ... by size); topic pages with one progress brick per item, All / To do / Done tabs, numbered tick boxes (with Undo) and an empty box where the Phase 4 brief will go. The home page's source and status filters narrow the topic tiles in place; list pages open on All. The "Read the next 20" button is left out (user's choice): the waiting panel shows the worker command, with a Copy button, only when something is queued. Fonts (Bricolage Grotesque, JetBrains Mono) bundled locally under the SIL OFL | user (design; no button), default (local fonts, colours by id, tabs open on All) |
+| D41 | Videos Curio could not read. (a) Cards made from the title while YouTube was blocking us (23 on 2026-11-30) are re-read: `backlog enrich --redo-blocked` queues items that have no text and a recorded block error (`IpBlocked`, `RequestBlocked`), then `backlog worker --once --max-jobs 20` reads them in a small batch. On 2026-12-11 a batch of 20 went through, and a second batch the same day was refused at the first video: one batch of up to 20 a day. (b) Videos with captions turned off or that are gone (13) are not transcribed (no Gemini, no local speech-to-text): the page shows them as a plain card (title, channel, length, Open) with no summary guessed from the title; the guess stays in the database. A summary from title + description would also be acceptable; not built. Videos only: title-only bookmarks keep their card | user (2026-12-11) |
 | D32 | No Sonnet (overrides the brief's "claude-sonnet-5-5 for cluster briefs"). Phase 4 uses Haiku, Gemini free, Groq free or local Phi-3.5, decided when Phase 4 starts | user |
 
 ## 14. Open questions
@@ -580,11 +635,17 @@ re-run of item 2 was a cache hit. Observation for tuning: an empty chat yields g
 8. The worker opens any http(s) link, including localhost and private network addresses. Raised
    2026-11-30 and set aside by the user, because the real data contains none. Revisit before
    Phase 5, when links could arrive from a chat.
-9. 23 videos enriched on 2026-11-30 from title only, because YouTube blocked captions, need to be
-   re-queued once the block clears. 77 more are still queued.
+9. **Resolved (D41).** 23 videos enriched on 2026-11-30 from title only, because YouTube blocked
+   captions, need to be re-queued once the block clears. The first block cleared after about 70 hours. On 2026-12-03,
+   33 videos worked at the D33 pace and the 34th was blocked again (about 67 minutes in), so pace
+   alone isn't enough: 44 are still queued. Proposed: a small daily batch with `--max-jobs`.
 10. Lost refresh: if a Claude chat is refreshed while its enrich job is already *running*, the
     dedupe key suppresses the new job and the new text isn't enriched. Rare with one user; not fixed.
 11. Some Chrome bookmarks carry the previous page's title (4 of 39 so far: items 27, 31, 37, 40). The
     card's summary is right, the stored title is wrong, and it is part of the embedded text. Prefer
     the fetched page's own title? Not decided.
 12. Should the worker run the incremental join by itself after each enrichment? Not decided (D36).
+13. YouTube sometimes serves a caption track in another language: 2 videos (items 120, 128) were
+    read from Arabic captions, most likely an auto-translated track, so their cards say
+    "Arabic-language". The fetcher takes whatever track it gets. Prefer the original language?
+    Not decided.

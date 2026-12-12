@@ -215,6 +215,11 @@ def _eligible(model: str) -> Select:
     )
 
 
+def ready_entity_ids(model: str) -> Select:
+    """Ids of the entities that can be grouped: read, carded and embedded (see `_eligible`)."""
+    return select(_eligible(model).subquery().c[0])
+
+
 def load_docs(session: Session, model: str) -> list[Doc]:
     return [
         Doc(entity_id, item_id, title, summary or "", list(tags), list(vector))
@@ -595,7 +600,7 @@ def list_clusters(session: Session, model: str) -> ClusterList:
         rows[cluster_id].size += 1
         rows[cluster_id].titles.append(titles.get(entity_id, "(no title)"))
 
-    eligible = list(session.scalars(select(_eligible(model).subquery().c[0])))
+    eligible = list(session.scalars(ready_entity_ids(model)))
     entities = session.scalar(
         select(func.count()).select_from(Entity).where(Entity.merged_into_id.is_(None))
     )

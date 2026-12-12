@@ -24,6 +24,7 @@ from backlog_brain.enrich import (
     build_llm,
     build_services,
     enqueue_all,
+    enqueue_blocked,
     enrich_item,
 )
 from backlog_brain.fetchers import FetchBlockedError
@@ -310,11 +311,29 @@ def enrich(
     retry_failed: Annotated[
         bool, typer.Option("--retry-failed", help="Queue failed enrichment jobs again.")
     ] = False,
+    redo_blocked: Annotated[
+        bool,
+        typer.Option(
+            "--redo-blocked",
+            help="Queue again the items whose card was made from the title while YouTube was "
+            "blocking us. Then read them in a small batch: backlog worker --once --max-jobs 20",
+        ),
+    ] = False,
 ) -> None:
-    """Enrichment controls. Pick one of --item ID, --all, --retry-failed."""
-    if sum([item is not None, all_items, retry_failed]) != 1:
-        console.print("Choose exactly one of [bold]--item ID[/bold], --all or --retry-failed.")
+    """Enrichment controls. Pick one of --item ID, --all, --retry-failed, --redo-blocked."""
+    if sum([item is not None, all_items, retry_failed, redo_blocked]) != 1:
+        console.print(
+            "Choose exactly one of [bold]--item ID[/bold], --all, --retry-failed or --redo-blocked."
+        )
         raise typer.Exit(2)
+    if redo_blocked:
+        with _session() as session:
+            count = enqueue_blocked(session)
+        console.print(
+            f"{count} item(s) read during a block queued again. "
+            "Read them a few at a time: backlog worker --once --max-jobs 20"
+        )
+        return
     if retry_failed:
         with _session() as session:
             count = jobs.retry_failed(session, jobs.ENRICH)
@@ -517,15 +536,22 @@ def serve(
     port: Annotated[int | None, typer.Option(help="Defaults to API_PORT from .env")] = None,
     reload: Annotated[bool, typer.Option(help="Auto-reload on code changes (dev)")] = False,
 ) -> None:
-    """Run the HTTP API (POST /capture, GET /healthz; docs at /docs)."""
+    """Run Curio's local page and the HTTP API (POST /capture; docs at /docs)."""
     import uvicorn
 
     settings = get_settings()
+    host = host or settings.api_host
+    port = port or settings.api_port
+    shown = "127.0.0.1" if host in ("0.0.0.0", "::") else host
+    console.print(
+        f"Open [bold]http://{shown}:{port}[/bold] in your browser. Ctrl+C stops it.",
+        highlight=False,
+    )
     uvicorn.run(
         "backlog_brain.api:create_app",
         factory=True,
-        host=host or settings.api_host,
-        port=port or settings.api_port,
+        host=host,
+        port=port,
         reload=reload,
         log_level=settings.log_level.lower(),
     )

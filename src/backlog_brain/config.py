@@ -48,7 +48,7 @@ class Settings(BaseSettings):
     prompts_dir: Path = PROJECT_ROOT / "prompts"
 
     # --- Phase 3: topic clustering (SPEC §12) ---
-    cluster_min_size: int = Field(default=3, ge=2)  # smallest allowed pile
+    cluster_min_size: int = Field(default=4, ge=2)  # smallest allowed pile
     cluster_min_samples: int = Field(default=1, ge=1)  # higher = stricter, more left ungrouped
     cluster_selection: Literal["eom", "leaf"] = "leaf"  # eom: few broad piles; leaf: finer ones
     cluster_umap_dims: int = Field(default=0, ge=0)  # 0 = no UMAP

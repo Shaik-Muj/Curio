@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import pytest
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from backlog_brain import jobs
 from backlog_brain.capture import CaptureRequest, capture
-from backlog_brain.enrich import enqueue_all, enrich_item
+from backlog_brain.enrich import enqueue_all, enqueue_blocked, enrich_item
 from backlog_brain.fetchers import Snippet
 from backlog_brain.llm import Enrichment, RefusedError
 from backlog_brain.models import Embedding, Event, Item, Source
@@ -222,6 +222,39 @@ def test_enqueue_all_skips_items_already_waiting(session_factory, db: Engine) ->
     with session_factory.begin() as s:
         assert enqueue_all(s) == 1
     assert scalar(db, "SELECT count(*) FROM jobs WHERE status = 'queued'") == 2
+
+
+def test_enqueue_blocked_picks_only_title_cards_made_during_a_block(
+    session_factory, db: Engine
+) -> None:
+    def video(letter: str) -> int:
+        return save(session_factory, f"https://youtu.be/{letter * 11}", Source.YOUTUBE)
+
+    blocked, no_captions, redone, never_read = video("a"), video("b"), video("c"), video("d")
+    with session_factory.begin() as s:
+        s.execute(text("UPDATE jobs SET status = 'done'"))
+        for item_id, error, words, enriched in [
+            (blocked, "transcript: IpBlocked", None, True),
+            (no_captions, "transcript: TranscriptsDisabled", None, True),
+            (redone, "transcript: IpBlocked", "the spoken words", True),
+            (never_read, "transcript: IpBlocked", None, False),
+        ]:
+            s.execute(
+                text(
+                    "UPDATE items SET raw_content = :words, "
+                    "enriched_at = CASE WHEN :enriched THEN now() END, "
+                    "content_meta = jsonb_build_object('error', CAST(:error AS text)) "
+                    "WHERE id = :id"
+                ),
+                {"words": words, "enriched": enriched, "error": error, "id": item_id},
+            )
+    with session_factory.begin() as s:
+        assert enqueue_blocked(s) == 1
+    with session_factory.begin() as s:
+        assert enqueue_blocked(s) == 0  # its job is already waiting
+    assert scalar(db, "SELECT payload->>'item_id' FROM jobs WHERE status = 'queued'") == str(
+        blocked
+    )
 
 
 def test_fetch_never_overwrites_existing_titles(session_factory, db_url: str) -> None:

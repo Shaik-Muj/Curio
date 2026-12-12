@@ -26,6 +26,8 @@ class EventType(StrEnum):
     # Phase 3
     CLUSTERS_REBUILT = "clusters_rebuilt"
     CLUSTER_JOINED = "cluster_joined"
+    # Local web UI (D39)
+    STATUS_CHANGED = "status_changed"
 
 
 def record_event(
