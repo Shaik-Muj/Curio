@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import zipfile
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -16,6 +17,7 @@ from rich.table import Table
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
+from backlog_brain import briefs as topic_briefs
 from backlog_brain import clustering, jobs
 from backlog_brain.config import get_settings
 from backlog_brain.db import make_engine, make_session_factory
@@ -40,7 +42,7 @@ from backlog_brain.importers import (
 )
 from backlog_brain.importers.chrome import all_folders, read_bookmarks
 from backlog_brain.llm import EnrichmentError, LLMAuthError
-from backlog_brain.models import ItemStatus, JobStatus, Source
+from backlog_brain.models import Cluster, ItemStatus, JobStatus, Source
 from backlog_brain.stats import collect_stats
 from backlog_brain.worker import WorkerStoppedError, run_worker
 
@@ -528,6 +530,157 @@ def clusters(
             _print_titles(row.titles)
         console.print(f"\n[bold]Ungrouped[/bold] ({len(result.ungrouped)} items)")
         _print_titles(result.ungrouped)
+
+
+_GROQ_HELP = (
+    "Create a free key at console.groq.com (API Keys) and add it to .env as "
+    "[bold]GROQ_API_KEY=gsk_...[/bold]"
+)
+
+
+@app.command("briefs")
+def briefs_command(
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Only show which briefs would be written: nothing is sent."),
+    ] = False,
+    topic: Annotated[
+        int | None,
+        typer.Option(
+            "--topic", help="Write this topic's brief now (its id in `backlog clusters`)."
+        ),
+    ] = None,
+    every: Annotated[
+        bool,
+        typer.Option("--all", help="Rewrite every topic's brief (after editing prompts/brief_*)."),
+    ] = False,
+) -> None:
+    """Write topic briefs with Groq's free plan: for topics without one, or that gained items.
+
+    A brief is rewritten once BRIEF_MIN_NEW items (3) joined its topic. --topic rewrites one now,
+    --all every one; a brief whose items and prompts did not change is left as it is.
+    """
+    if every and topic is not None:
+        console.print("[bold]--all[/bold] and [bold]--topic[/bold] can't be combined.")
+        raise typer.Exit(2)
+    settings = get_settings()
+    if dry_run:
+        with _session() as session:
+            states = topic_briefs.topic_states(session)
+        _print_brief_plan(states, settings.brief_min_new, topic, every)
+        return
+    with _session_factory() as factory:
+        try:
+            report = topic_briefs.write_briefs(
+                factory,
+                topic_briefs.build_brief_llm(settings),
+                settings.prompts_dir,
+                max_items=settings.brief_max_items,
+                min_new=settings.brief_min_new,
+                topic=topic,
+                every=every,
+                on_wait=_print_brief_wait,
+                on_result=_print_brief_result,
+            )
+        except (topic_briefs.BriefError, FileNotFoundError) as exc:
+            console.print(f"[red]Nothing was written:[/red] {exc}")
+            raise typer.Exit(1) from exc
+    _print_briefs_summary(report)
+    if report.stopped or any(r.outcome == "failed" for r in report.results):
+        raise typer.Exit(1)
+
+
+def _print_brief_plan(
+    states: list[topic_briefs.TopicState], min_new: int, topic: int | None, every: bool
+) -> None:
+    if not states:
+        console.print("There are no topics yet. Run [bold]backlog cluster[/bold] first.")
+        return
+    table = Table(title="Topic briefs")
+    table.add_column("#", justify="right")
+    table.add_column("topic", style="bold")
+    table.add_column("items", justify="right")
+    table.add_column("brief")
+    table.add_column("next run")
+    for s in states:
+        if s.brief_at is None:
+            now = "none yet"
+        else:
+            now = f"version {s.versions}, {s.brief_at:%Y-%m-%d}"
+            if s.new_since:
+                now += f", {s.new_since} new item(s) since"
+        if topic is not None:
+            writes = s.cluster_id == topic
+        else:
+            writes = every or s.reason(min_new) is not None
+        table.add_row(
+            str(s.cluster_id),
+            _text(s.label),
+            str(len(s.members)),
+            now,
+            "[green]writes it[/green]" if writes else "[dim]up to date[/dim]",
+        )
+    console.print(table)
+    console.print("[yellow]preview only: nothing was sent or saved[/yellow]")
+
+
+def _print_brief_wait(seconds: float) -> None:
+    console.print(f"[dim]Groq's per-minute limit: waiting {seconds:.0f} s...[/dim]")
+
+
+def _print_brief_result(r: topic_briefs.BriefResult) -> None:
+    name = f"#{r.cluster_id} {_text(r.label)} ({r.size} items)"
+    if r.outcome == "written":
+        tokens = "from cache" if r.cache_hit else f"{r.input_tokens}+{r.output_tokens} tokens"
+        console.print(f"[green]written[/green]   {name}  [dim]{tokens}[/dim]")
+        if r.dropped:
+            console.print(f"          [yellow]{r.dropped} point(s) left out: no item behind them")
+    elif r.outcome == "unchanged":
+        console.print(f"[dim]unchanged[/dim] {name}  [dim]same items and prompts as before[/dim]")
+    elif r.outcome == "changed":
+        console.print(f"[yellow]skipped[/yellow]   {name}: the topic changed meanwhile; run again")
+    else:
+        console.print(f"[red]failed[/red]    {name}: {_text(r.error, 'unknown error')}")
+
+
+def _print_briefs_summary(report: topic_briefs.BriefsReport) -> None:
+    outcomes = Counter(r.outcome for r in report.results)
+    tokens_in, tokens_out = report.tokens
+    console.print(
+        f"\n[bold]{outcomes['written']} written[/bold], {outcomes['unchanged']} unchanged, "
+        f"{outcomes['failed'] + outcomes['changed']} not written, "
+        f"{report.up_to_date} already up to date   "
+        f"[dim]{report.model}, {tokens_in}+{tokens_out} tokens (free plan)[/dim]"
+    )
+    if not report.results and not report.up_to_date:
+        console.print("There are no topics yet. Run [bold]backlog cluster[/bold] first.")
+    if report.stopped:
+        console.print(f"[red]Stopped:[/red] {_text(report.stopped)}")
+        if "API key" in report.stopped:
+            console.print(_GROQ_HELP)
+        else:
+            console.print("Briefs written so far are saved. Run it again later for the rest.")
+
+
+@app.command("brief")
+def brief_command(
+    topic: Annotated[int, typer.Argument(help="The topic's id, as `backlog clusters` shows it.")],
+) -> None:
+    """Print a topic's latest brief as markdown."""
+    with _session() as session:
+        found = topic_briefs.latest_content(session, topic)
+        exists = found is not None or session.get(Cluster, topic) is not None
+    if found is None:
+        console.print(
+            f"Topic #{topic} has no brief yet. Run [bold]backlog briefs[/bold] to write it."
+            if exists
+            else f"There is no topic #{topic}. [bold]backlog clusters[/bold] lists them."
+        )
+        raise typer.Exit(1)
+    content, versions = found
+    typer.echo(content, nl=False)
+    if versions > 1:
+        typer.echo(f"\n(version {versions}; the {versions - 1} older one(s) are kept)", err=True)
 
 
 @app.command()

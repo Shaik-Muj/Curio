@@ -205,7 +205,10 @@ class ClusterMember(Base):
 
 
 class Brief(Base):
-    """Phase 4. Survives re-clustering (cluster_id is set to NULL when its cluster goes away)."""
+    """Phase 4: one version of a topic's brief. A rewrite adds a row (the version history).
+
+    Survives re-clustering (cluster_id is set to NULL when its cluster goes away).
+    """
 
     __tablename__ = "briefs"
 
@@ -213,8 +216,19 @@ class Brief(Base):
     cluster_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("clusters.id", ondelete="SET NULL"), index=True
     )
+    cluster_label: Mapped[str | None] = mapped_column(Text)  # the topic's name back then
     model: Mapped[str] = mapped_column(Text)
-    content: Mapped[str] = mapped_column(Text)
+    content: Mapped[str] = mapped_column(Text)  # markdown, for `backlog brief`
+    # The answer with item ids (see briefs.py), for the web page
+    body: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
+    # The members it was written from
+    entity_ids: Mapped[list[int]] = mapped_column(
+        ARRAY(BigInteger), server_default=text("'{}'::bigint[]")
+    )
+    request_key: Mapped[str | None] = mapped_column(Text)  # llm_cache key of the request
+    prompt_version: Mapped[str | None] = mapped_column(Text)
+    input_tokens: Mapped[int | None] = mapped_column(Integer)
+    output_tokens: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(TZ, server_default=func.now())
 
 

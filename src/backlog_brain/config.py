@@ -55,6 +55,16 @@ class Settings(BaseSettings):
     cluster_umap_neighbors: int = Field(default=5, ge=2)
     cluster_seed: int = Field(default=42, ge=0)  # UMAP's starting point: same seed, same piles
 
+    # --- Phase 4: topic briefs (SPEC §12, D42): Groq's free plan ---
+    groq_api_key: SecretStr | None = None
+    brief_model: str = "openai/gpt-oss-120b"
+    brief_effort: Literal["low", "medium", "high"] = "medium"  # how hard the model thinks
+    # Room for the model's thinking plus the answer. The free plan allows 8,000 tokens a minute,
+    # question and answer together, so this stays well below that.
+    brief_max_tokens: int = Field(default=4096, ge=256)
+    brief_max_items: int = Field(default=25, ge=2)  # a topic's most typical items sent per brief
+    brief_min_new: int = Field(default=3, ge=1)  # rewrite a brief once this many items joined
+
 
 @lru_cache
 def get_settings() -> Settings:

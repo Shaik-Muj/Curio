@@ -11,10 +11,12 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from backlog_brain import jobs, library
 from backlog_brain.api import create_app
+from backlog_brain.briefs import write_briefs
 from backlog_brain.capture import CaptureRequest, capture
-from backlog_brain.config import Settings
+from backlog_brain.config import PROJECT_ROOT, Settings
 from backlog_brain.models import Embedding, Source
 from tests.conftest import LOCAL, scalar
+from tests.fakes import FakeLLM
 
 MODEL = "fake-embed"
 
@@ -296,3 +298,54 @@ def test_status_change_rejects_bad_requests(web: TestClient, stocked: dict[str, 
     # A plain-text body (what another website can send without asking) is not read as JSON
     plain = web.post(url, content='{"status": "consumed"}', headers={"content-type": "text/plain"})
     assert plain.status_code == 422
+
+
+@pytest.mark.db
+def test_topic_cards_keep_their_number_in_every_tab(
+    web: TestClient, stocked: dict[str, int]
+) -> None:
+    topic = stocked["topic"]
+    page = web.get("/api/items", params={"topic": topic, "status": "all"}).json()
+    assert [c["rank"] for c in page["items"]] == [1, 2, 3]  # most typical first
+    web.post(f"/api/items/{stocked['a2']}/status", json={"status": "consumed"})
+    open_ = web.get("/api/items", params={"topic": topic, "status": "open"}).json()
+    assert [(c["id"], c["rank"]) for c in open_["items"]] == [
+        (stocked["a1"], 2),
+        (stocked["v1"], 3),
+    ]
+    loose = web.get("/api/items", params={"place": "loose"}).json()
+    assert [c["rank"] for c in loose["items"]] == [None]  # only topic items have a number
+
+
+@pytest.mark.db
+def test_topic_page_shows_its_latest_brief(
+    web: TestClient, stocked: dict[str, int], shelf: Shelf, session_factory
+) -> None:
+    topic = stocked["topic"]
+    assert web.get("/api/items", params={"topic": topic}).json()["brief"] is None
+    write_briefs(session_factory, FakeLLM(), PROJECT_ROOT / "prompts", max_items=25, min_new=3)
+
+    brief = web.get("/api/items", params={"topic": topic}).json()["brief"]
+    assert brief["version"] == 1
+    assert brief["model"] == "fake-haiku"
+    assert (brief["count"], brief["new_since"]) == (3, 0)
+    assert brief["overview"] == "These items explain how to run background jobs on Postgres."
+    # [1] and [2] in the prompt are the topic's two most typical items: a2, then a1
+    assert brief["key_ideas"][0]["items"] == [stocked["a2"], stocked["a1"]]
+    assert brief["read_in_full"] == [
+        {"item": stocked["a2"], "reason": "It has the full worked example."}
+    ]
+    assert [(r["item_id"], r["rank"], r["title"]) for r in brief["refs"]] == [
+        (stocked["a2"], 1, "Agents two"),
+        (stocked["a1"], 2, "Agents one"),
+    ]
+    assert web.get("/api/items", params={"place": "loose"}).json()["brief"] is None
+
+    _, newcomer = shelf.add(title="Agents three")
+    with shelf.factory.begin() as s:
+        s.execute(
+            text("INSERT INTO cluster_members (cluster_id, entity_id, score) VALUES (:c, :e, 0.1)"),
+            {"c": topic, "e": newcomer},
+        )
+    later = web.get("/api/items", params={"topic": topic}).json()["brief"]
+    assert later["new_since"] == 1

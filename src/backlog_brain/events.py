@@ -28,6 +28,8 @@ class EventType(StrEnum):
     CLUSTER_JOINED = "cluster_joined"
     # Local web UI (D39)
     STATUS_CHANGED = "status_changed"
+    # Phase 4
+    BRIEF_GENERATED = "brief_generated"
 
 
 def record_event(

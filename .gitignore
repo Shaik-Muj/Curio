@@ -12,6 +12,8 @@ dist/
 # Local config and secrets
 .env
 .claude/settings.local.json
+# API key files such as groq.api.key.txt
+*.key.txt
 
 # Real user exports are private: only the README is tracked.
 samples/**

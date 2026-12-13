@@ -36,6 +36,7 @@
   const DONE = 'consumed';
   const CLOSED = [DONE, 'archived'];
   const WORKER_COMMAND = 'uv run backlog worker --once --max-jobs 20';
+  const BRIEF_COMMAND = 'uv run backlog briefs';
   const MAX_BRICKS = 40; // above this the progress bar is one long bar instead of one brick each
 
   // ------------------------------------------------------------------ building blocks
@@ -457,13 +458,13 @@
           : null));
   }
 
-  // The page never starts the worker (D33, D40): it shows the command to run instead.
-  function commandBox() {
-    const code = h('code', {}, WORKER_COMMAND);
+  // The page never starts the worker or the brief writer (D33, D40): it shows the command instead.
+  function commandBox(command = WORKER_COMMAND, label = 'To read the next 20, run this in a terminal:') {
+    const code = h('code', {}, command);
     const copy = h('button', { type: 'button', class: 'copy' }, icon('copy', 16), 'Copy');
     copy.addEventListener('click', async () => {
       try {
-        await navigator.clipboard.writeText(WORKER_COMMAND);
+        await navigator.clipboard.writeText(command);
         say('Copied. Paste it into a terminal in the project folder.');
       } catch {
         window.getSelection()?.selectAllChildren(code);
@@ -471,7 +472,7 @@
       }
     });
     return h('div', { class: 'command' },
-      h('span', { class: 'command-label' }, 'To read the next 20, run this in a terminal:'),
+      h('span', { class: 'command-label' }, label),
       h('div', { class: 'command-row' }, code, copy));
   }
 
@@ -558,8 +559,13 @@
       refresh();
     };
 
+    // A topic's cards keep their place in the topic as their number in every tab, so a brief's
+    // "03" is always card 03; other lists just count.
     let shown = 0;
-    const cards = (items) => items.map((c) => { shown += 1; return card(c, ctx, onChange, shown); });
+    const cards = (items) => items.map((c) => {
+      shown += 1;
+      return card(c, ctx, onChange, ctx.topic && c.rank ? c.rank : shown);
+    });
     const list = h('ol', { class: 'items' }, cards(page.items));
     const count = h('p', { class: 'list-count' });
     const setCount = () => {
@@ -626,7 +632,7 @@
           count,
           page.total ? list : emptyBox(page, ctx),
           more),
-        page.topic ? briefBox(page.topic, toneOf(page.topic.id)) : null));
+        page.topic ? briefBox(page, toneOf(page.topic.id)) : null));
   }
 
   function topicChips(t) {
@@ -696,14 +702,85 @@
     return h('div', { class: 'empty-box' }, h('p', { class: 'title' }, title), h('p', {}, text));
   }
 
-  function briefBox(t, tone) {
-    return h('aside', { class: `brief tone-${tone}`, 'aria-labelledby': 'brief-title' },
-      h('p', { class: 'later' }, 'Later (Phase 4)'),
-      h('h2', { id: 'brief-title' }, 'Topic brief'),
-      h('p', {}, `One short page that sums up all ${plural(t.count, 'item', 'items')}: what they agree on, `
-        + 'where they differ, and which one to start with.'),
-      h('div', { class: 'skeleton', 'aria-hidden': 'true' }, h('span'), h('span'), h('span'), h('span')),
-      h('p', { class: 'muted' }, 'Not built yet. This box shows where it would live.'));
+  // ------------------------------------------------------------------ topic brief (Phase 4)
+
+  function dateText(iso) {
+    return new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  }
+
+  function briefBox(page, tone) {
+    const t = page.topic;
+    const b = page.brief;
+    if (!b) {
+      return h('aside', { class: `brief tone-${tone}`, 'aria-labelledby': 'brief-title' },
+        h('p', { class: 'later' }, 'No brief yet'),
+        h('h2', { id: 'brief-title' }, 'Topic brief'),
+        h('p', {}, `One short page that sums up all ${plural(t.count, 'item', 'items')}: the main ideas, `
+          + 'where they agree or differ, and which ones to read first.'),
+        commandBox(BRIEF_COMMAND, 'To write it (free), run this in a terminal:'));
+    }
+
+    const refs = new Map(b.refs.map((r) => [r.item_id, r]));
+    const cites = (ids) => h('span', { class: 'cites' }, ids.map((id) => citeButton(refs.get(id))));
+    const points = (list) => h('ul', { class: 'brief-points' },
+      list.map((p) => h('li', {}, h('span', {}, p.text), ' ', cites(p.items))));
+    const picks = (list, tag) => h(tag, { class: 'brief-picks' },
+      list.map((p) => {
+        const ref = refs.get(p.item);
+        const url = ref && safeUrl(ref.url);
+        return h('li', {},
+          h('p', { class: 'pick-title' }, citeButton(ref), ' ',
+            url
+              ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, ref.title,
+                h('span', { class: 'sr' }, ' (opens in a new tab)'))
+              : (ref ? ref.title : 'An item that is gone')),
+          h('p', { class: 'pick-why' }, p.reason));
+      }));
+    const section = (title, body) => h('section', { class: 'brief-sec' }, h('h3', {}, title), body);
+
+    return h('aside', { class: `brief has-brief tone-${tone}`, 'aria-labelledby': 'brief-title' },
+      h('p', { class: 'later' }, b.version > 1 ? `Brief · version ${b.version}` : 'Brief'),
+      h('h2', { id: 'brief-title' }, 'What this topic says'),
+      h('p', { class: 'brief-meta' },
+        `${dateText(b.written_at)} · from ${plural(b.count, 'summary', 'summaries')}`),
+      b.new_since
+        ? h('p', { class: 'brief-new' },
+          `${plural(b.new_since, 'item', 'items')} joined since. `,
+          h('code', {}, `backlog briefs --topic ${t.id}`), ' rewrites it.')
+        : null,
+      h('p', { class: 'brief-overview' }, b.overview),
+      section('Key ideas', points(b.key_ideas)),
+      b.agreements.length ? section('Where they agree', points(b.agreements)) : null,
+      b.disagreements.length ? section('Where they differ', points(b.disagreements)) : null,
+      b.read_in_full.length ? section('Worth reading in full', picks(b.read_in_full, 'ol')) : null,
+      b.skip.length ? section('Fine to skip: the summary is enough', picks(b.skip, 'ul')) : null,
+      h('p', { class: 'brief-foot' },
+        `Written by ${b.model} from the summaries on the cards, not the full items. `
+        + 'A number takes you to its card.'));
+  }
+
+  // "07" next to a point: shows card 07 on this page, or opens the item when it isn't shown.
+  function citeButton(ref) {
+    if (!ref) return null;
+    const label = ref.rank ? pad2(ref.rank) : '↗';
+    return h('button', {
+      type: 'button', class: 'cite', title: ref.title, 'aria-label': `Item ${label}: ${ref.title}`,
+      onclick: () => showItem(ref),
+    }, label);
+  }
+
+  function showItem(ref) {
+    const li = document.querySelector(`li[data-item="${Number(ref.item_id)}"]`);
+    if (li) {
+      li.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'center' });
+      li.classList.remove('flash');
+      void li.offsetWidth; // restart the highlight if it is still running
+      li.classList.add('flash');
+      li.querySelector('.check')?.focus({ preventScroll: true });
+      return;
+    }
+    const url = safeUrl(ref.url);
+    if (url) window.open(url, '_blank', 'noopener,noreferrer');
   }
 
   // ------------------------------------------------------------------ item cards
@@ -726,7 +803,7 @@
   }
 
   function card(c, ctx, onChange, number) {
-    const li = h('li', {});
+    const li = h('li', { 'data-item': c.id });
     fillCard(li, c, { ctx, previous: null, onChange, number });
     return li;
   }

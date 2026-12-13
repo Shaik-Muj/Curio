@@ -1,8 +1,12 @@
-"""Claude Haiku calls: structured output, error classification, and a response cache.
+"""Model calls: structured output, error classification, and a response cache.
 
-Uses `client.messages.parse()` with a Pydantic model (structured outputs), adaptive thinking
-(Haiku 5.5's default) with `output_config.effort`. Haiku 5.5 has no server-side refusal
-fallback, so a refusal is handled here as a permanent failure for that request.
+* `AnthropicLLM` (cards and topic names, Claude Haiku): `client.messages.parse()` with a Pydantic
+  model, adaptive thinking with `output_config.effort`. Haiku 5.5 has no server-side refusal
+  fallback, so a refusal is handled here as a permanent failure for that request.
+* `GroqLLM` (topic briefs, Phase 4, D42): Groq's OpenAI-compatible chat API with a strict JSON
+  schema, called with plain httpx2 so nothing new is installed.
+
+Both map their errors onto the same classes and share the `llm_cache`.
 """
 
 from __future__ import annotations
@@ -13,7 +17,8 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 import anthropic
-from pydantic import BaseModel, Field
+import httpx2
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, sessionmaker
@@ -35,6 +40,30 @@ class ClusterName(BaseModel):
 
     label: str = Field(description="Topic name of 2 to 5 words")
     description: str = Field(description="One plain sentence of at most 20 words")
+
+
+class BriefPoint(BaseModel):
+    """Phase 4: one point of a brief and the numbers of the items it comes from."""
+
+    text: str = Field(description="One plain sentence")
+    item_numbers: list[int] = Field(description="Numbers of the items this point comes from")
+
+
+class BriefPick(BaseModel):
+    item_number: int = Field(description="The item's number")
+    reason: str = Field(description="One short sentence saying why")
+
+
+class BriefAnswer(BaseModel):
+    """Phase 4: one topic's brief (wording in prompts/brief_*.md). Items are cited by the number
+    they have in the prompt; `briefs.py` turns those into item ids."""
+
+    overview: str = Field(description="2 or 3 plain sentences on what the topic covers")
+    key_ideas: list[BriefPoint] = Field(description="3 to 6 ideas that come up across the items")
+    agreements: list[BriefPoint] = Field(description="Up to 3 points several items agree on")
+    disagreements: list[BriefPoint] = Field(description="Up to 3 points where the items differ")
+    read_in_full: list[BriefPick] = Field(description="Up to 3 items worth reading in full")
+    skip: list[BriefPick] = Field(description="Items whose summary already gives the point")
 
 
 # ---------------------------------------------------------------------------- errors
@@ -60,6 +89,14 @@ class RefusedError(PermanentLLMError):
     def __init__(self, category: str | None, explanation: str | None) -> None:
         super().__init__(f"refused ({category or 'uncategorized'}): {explanation or ''}".strip())
         self.category = category
+
+
+class RateLimitedError(TemporaryLLMError):
+    """Too many requests or tokens for now. `retry_after` is in seconds, when the API says."""
+
+    def __init__(self, message: str, retry_after: float | None = None) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 class LLMAuthError(EnrichmentError):
@@ -148,6 +185,158 @@ class AnthropicLLM:
             )
         usage = response.usage
         return response.parsed_output, usage.input_tokens, usage.output_tokens
+
+
+GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+
+
+class GroqLLM:
+    """Groq's chat completions with a strict JSON schema (Phase 4, D42).
+
+    Strict mode makes Groq decode only answers that fit the schema. The model's own reasoning is
+    left out of the reply (`include_reasoning: false`); it still counts toward
+    `max_completion_tokens`.
+    """
+
+    def __init__(
+        self,
+        *,
+        model: str,
+        effort: str,
+        max_tokens: int,
+        api_key: str | None,
+        timeout: float = 120.0,
+        transport: httpx2.BaseTransport | None = None,
+    ) -> None:
+        self.model = model
+        self.effort = effort
+        self.max_tokens = max_tokens
+        self._api_key = api_key
+        self._timeout = timeout
+        self._transport = transport
+        self._client: httpx2.Client | None = None
+
+    def params(self) -> dict[str, object]:
+        return {
+            "provider": "groq",
+            "reasoning_effort": self.effort,
+            "max_completion_tokens": self.max_tokens,
+        }
+
+    def _get_client(self) -> httpx2.Client:
+        if not self._api_key:
+            raise LLMAuthError("no Groq API key configured")
+        if self._client is None:
+            self._client = httpx2.Client(
+                timeout=self._timeout,
+                transport=self._transport,
+                headers={"Authorization": f"Bearer {self._api_key}"},
+            )
+        return self._client
+
+    def close(self) -> None:
+        if self._client is not None:
+            self._client.close()
+            self._client = None
+
+    def complete[T: BaseModel](
+        self, system: str, user: str, schema: type[T]
+    ) -> tuple[T, int | None, int | None]:
+        client = self._get_client()
+        body = {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": schema.__name__,
+                    "strict": True,
+                    "schema": strict_json_schema(schema),
+                },
+            },
+            "reasoning_effort": self.effort,
+            "include_reasoning": False,
+            "max_completion_tokens": self.max_tokens,
+        }
+        try:
+            response = client.post(GROQ_URL, json=body)
+        except httpx2.TimeoutException as exc:
+            raise TemporaryLLMError(f"network: Groq did not answer in time ({exc})") from exc
+        except httpx2.HTTPError as exc:
+            raise TemporaryLLMError(f"network: {exc}") from exc
+        if response.status_code != 200:
+            raise _groq_error(response)
+
+        try:
+            data = response.json()
+            choice = data["choices"][0]
+            content = choice["message"]["content"]
+        except (ValueError, LookupError, TypeError) as exc:
+            raise PermanentLLMError("Groq sent an answer in an unexpected shape") from exc
+        if choice.get("finish_reason") == "length":
+            raise PermanentLLMError("answer cut off (finish_reason=length); raise BRIEF_MAX_TOKENS")
+        try:
+            answer = schema.model_validate_json(content or "")
+        except ValidationError as exc:
+            raise PermanentLLMError(
+                f"Groq's answer did not fit the schema ({exc.error_count()} problem(s))"
+            ) from exc
+        usage = data.get("usage") or {}
+        return answer, usage.get("prompt_tokens"), usage.get("completion_tokens")
+
+
+def _groq_error(response: httpx2.Response) -> EnrichmentError:
+    code = response.status_code
+    try:
+        message = str(response.json()["error"]["message"])
+    except (ValueError, LookupError, TypeError):
+        message = response.text[:200]
+    if code in (401, 403):
+        return LLMAuthError(f"Groq refused the API key ({code}): {message}")
+    if code == 429:
+        return RateLimitedError(f"rate limited: {message}", _seconds(response.headers))
+    if code == 413:
+        return PermanentLLMError(f"request too large for Groq (413): {message}")
+    if code >= 500 or code == 498:  # 498: Groq's capacity is full right now
+        return TemporaryLLMError(f"Groq server error {code}: {message}")
+    return PermanentLLMError(f"Groq API error {code}: {message}")
+
+
+def _seconds(headers: httpx2.Headers) -> float | None:
+    try:
+        return max(0.0, float(headers.get("retry-after", "")))
+    except ValueError:
+        return None
+
+
+def strict_json_schema(schema: type[BaseModel]) -> dict[str, Any]:
+    """The model's JSON schema the way strict structured output wants it: references inlined,
+    every property required, no extra properties, and no titles or defaults."""
+    raw = schema.model_json_schema()
+    defs = raw.pop("$defs", {})
+
+    def fix(node: Any) -> Any:
+        if isinstance(node, list):
+            return [fix(value) for value in node]
+        if not isinstance(node, dict):
+            return node
+        if "$ref" in node:
+            return fix(defs[node["$ref"].rsplit("/", 1)[-1]])
+        out: dict[str, Any] = {}
+        for key, value in node.items():
+            if key == "properties":  # property names are data here, never schema keywords
+                out[key] = {name: fix(sub) for name, sub in value.items()}
+            elif key not in ("title", "default"):
+                out[key] = fix(value)
+        if out.get("type") == "object":
+            out["additionalProperties"] = False
+            out["required"] = list(out.get("properties", {}))
+        return out
+
+    return fix(raw)
 
 
 # ---------------------------------------------------------------------------- cache

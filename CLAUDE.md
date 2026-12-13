@@ -12,9 +12,10 @@ Current state: **Phase 2 (enrichment worker) is complete and verified on real da
 D24–D31). The user's `ANTHROPIC_API_KEY` is in `.env`. Phase 1 is complete; the Claude
 *projects* import is deferred (D21). **Phase 3 (topic clustering) is complete** (D37: re-sorted on 2026-12-12
 after the YouTube backlog was read, 9 groups over 148 items). **The local web page is
-built** (D39): `backlog serve`, then open http://127.0.0.1:8000. Phases 4 (cluster briefs)
-and 5 (MCP server) are scoped in SPEC §12 and not started; ask before starting, and about anything
-their scope doesn't cover.
+built** (D39): `backlog serve`, then open http://127.0.0.1:8000. **Phase 4 (topic briefs) is
+complete** (D42, D43): Groq's free gpt-oss-120b writes one brief per topic; the user's
+`GROQ_API_KEY` is in `.env`. Phase 5 (MCP server) is scoped in SPEC §12 and not started; ask
+before starting it, and about anything its scope doesn't cover.
 
 ## Environment (Windows machine, PowerShell 5.1)
 
@@ -58,6 +59,10 @@ uv run backlog cluster --dry-run           # preview topic groups: free, saves n
 uv run backlog cluster                     # rebuild and name the groups (Haiku, cached)
 uv run backlog cluster --incremental       # place new items into existing groups (free)
 uv run backlog clusters --items            # list groups and what is in them
+uv run backlog briefs --dry-run            # which topic briefs would be written: free, sends nothing
+uv run backlog briefs                      # write missing/out-of-date briefs (Groq free plan)
+uv run backlog briefs --topic 4            # rewrite one topic's brief now (--all: every topic)
+uv run backlog brief 4                     # print topic 4's latest brief as markdown
 uv run pytest                              # all tests; DB tests need `docker compose up -d`
 uv run pytest -m "not db"                  # pure unit tests only (no Postgres needed)
 uv run ruff check .                        # lint (must be clean)
@@ -79,19 +84,21 @@ src/backlog_brain/
   stats.py       counts for `backlog stats`
   api.py         FastAPI app factory: POST /capture, GET /healthz, the page (GET /, /static) and
                  /api/* for it; only local host names, cross-site browser writes refused (D39)
-  library.py     web page read side: overview(), list_items(), set_status() (status_changed event)
+  library.py     web page read side: overview(), list_items() (+ a topic's brief), set_status()
   web/           the page: index.html, app.css, app.js (plain JS, no build step), fonts/ (OFL)
   cli.py         Typer app `backlog`
   importers/     pure parsers (file -> ImportRecord) + run_import() driver
   fetchers.py    Phase 2: article (trafilatura) / YouTube / X fetchers; degrade, except that a real
                  YouTube block raises FetchBlockedError; Pacer spaces YouTube requests out
-  llm.py         Phase 2: Haiku call via messages.parse (Enrichment schema), error classes, llm_cache
+  llm.py         AnthropicLLM (Haiku, messages.parse) and GroqLLM (Phase 4, strict JSON schema over
+                 httpx2); answer schemas, error classes, llm_cache
   embeddings.py  Phase 2: Embedder interface + lazy sentence-transformers implementation
   prompts.py     Phase 2: loads prompts/*.md ($placeholders)
   enrich.py      Phase 2: enrich_item() pipeline fetch -> card -> embed; build_services()
   worker.py      Phase 2: run_worker() loop over enrich jobs
   clustering.py  Phase 3: find_groups() + match_groups() (pure), rebuild(), join_new(), list_clusters()
-prompts/         user-tunable prompt templates (enrich_*.md, cluster_*.md, README)
+  briefs.py      Phase 4: topic_states(), write_briefs() (prompt -> Groq -> check -> save a version)
+prompts/         user-tunable prompt templates (enrich_*.md, cluster_*.md, brief_*.md, README)
 migrations/      Alembic, hand-written, numbered 0001_, 0002_, ...
 tests/           pytest; tests/fixtures/ holds SYNTHETIC sample exports; tests/fakes.py Phase 2 fakes
 samples/         real user exports for manual runs (gitignored, private)
@@ -132,8 +139,8 @@ Write path: `source file -> parser -> ImportRecord -> capture()`, or `POST /capt
 - Git: remote is https://github.com/Shaik-Muj/Curio (public), default branch `master`. Commit or
   push only when the user asks. **Never add `Co-Authored-By` or any AI-attribution trailer to
   commit messages** (user's explicit preference).
-- Claude API work: `claude-haiku-5-5` only (SPEC D32). Phase 4's brief model is still to be
-  chosen among Haiku, Gemini free, Groq free and local Phi-3.5. Keep costs visible and small.
+- Claude API work: `claude-haiku-5-5` only (SPEC D32). Phase 4's briefs use Groq's free
+  `openai/gpt-oss-120b` (D42). Keep costs visible and small.
   The installed SDK is `anthropic` **2.x** (built on `httpx2`).
   Check current SDK docs before writing API code. All Claude calls go through `llm.py`: structured
   outputs via `messages.parse`, effort via `output_config`, no `temperature`/prefill, refusals
@@ -147,6 +154,10 @@ Write path: `source file -> parser -> ImportRecord -> capture()`, or `POST /capt
   pacing, never work around a block (no proxies), and check every few items, not every batch.
 - Clustering: sklearn and umap are imported lazily (slow). A rebuild never wipes saved groups when it
   finds none. Cluster ids are stable on purpose (D35): don't delete and re-create clusters.
+- Briefs (D43): Groq is called only by `backlog briefs`, never by the page or the worker, and with
+  cards only (no full text: the free plan allows 8,000 tokens a minute). A rewrite adds a `briefs`
+  row; never update or delete old ones. Brief tests patch `briefs.build_brief_llm`, so `.env`'s
+  real key is never used in pytest.
 - Web page: app.js builds the DOM with `h()` and text nodes, never `innerHTML` (titles and
   summaries come from the web); no inline script or style (the CSP forbids it). The page never
   starts the worker. API tests use `base_url="http://127.0.0.1"` because other host names get 400.

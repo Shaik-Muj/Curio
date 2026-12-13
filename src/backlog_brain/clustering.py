@@ -394,7 +394,7 @@ def _save(
     actor: str,
 ) -> None:
     with session_factory.begin() as session:
-        _lock(session)
+        lock_clusters(session)
         if _load_stored(session) != stored:
             raise ClusterError("the saved groups changed while this run was working; run it again")
         kept_ids = [g.cluster_id for g in report.groups if g.cluster_id is not None]
@@ -471,7 +471,8 @@ def _save_members(session: Session, groups: Sequence[Group], report: RebuildRepo
     )
 
 
-def _lock(session: Session) -> None:
+def lock_clusters(session: Session) -> None:
+    """One writer at a time for clusters and briefs (held until the transaction ends)."""
     session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _LOCK_KEY})
 
 
@@ -501,7 +502,7 @@ def join_new(
     Entities the last rebuild left ungrouped stay ungrouped until the next rebuild.
     """
     with session_factory.begin() as session:
-        _lock(session)
+        lock_clusters(session)
         clusters = session.execute(
             select(Cluster.id, Cluster.label, Cluster.centroid, Cluster.join_similarity)
             .where(Cluster.centroid.is_not(None), Cluster.embedding_model == model)

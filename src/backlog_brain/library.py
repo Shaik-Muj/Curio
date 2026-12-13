@@ -14,13 +14,22 @@ from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel
-from sqlalchemy import ColumnElement, Select, exists, func, select, update
+from sqlalchemy import ColumnElement, Select, Subquery, exists, func, select, update
 from sqlalchemy.orm import Session
 
 from backlog_brain import jobs
 from backlog_brain.clustering import ready_entity_ids
 from backlog_brain.events import EventType, record_event
-from backlog_brain.models import Cluster, ClusterMember, Entity, Item, ItemStatus, Job, JobStatus
+from backlog_brain.models import (
+    Brief,
+    Cluster,
+    ClusterMember,
+    Entity,
+    Item,
+    ItemStatus,
+    Job,
+    JobStatus,
+)
 
 Reading = Literal["ready", "queued", "title_only", "not_read"]
 Place = Literal["loose", "waiting"]
@@ -32,6 +41,8 @@ ACTIVE_JOBS = (str(JobStatus.QUEUED), str(JobStatus.RUNNING))
 MAX_WORDS = 8
 MAX_WORD_LENGTH = 60
 PREVIEW = 5
+_POINT_KEYS = ("key_ideas", "agreements", "disagreements")  # in a brief's stored body
+_PICK_KEYS = ("read_in_full", "skip")
 
 
 class Card(BaseModel):
@@ -49,7 +60,47 @@ class Card(BaseModel):
     saved_at: datetime
     topic_id: int | None
     topic_label: str | None
+    # Its place in its topic, most typical first. A topic page numbers its cards with it, so a
+    # brief's "[3]" is card 03 in every tab.
+    rank: int | None
     reading: Reading
+
+
+class BriefPoint(BaseModel):
+    text: str
+    items: list[int]  # item ids
+
+
+class BriefPick(BaseModel):
+    item: int  # item id
+    reason: str
+
+
+class BriefRef(BaseModel):
+    """An item a brief cites."""
+
+    item_id: int
+    title: str
+    url: str
+    rank: int | None  # its card number in the topic now; None if it has left the topic
+
+
+class TopicBrief(BaseModel):
+    """A topic's latest brief (Phase 4)."""
+
+    id: int
+    version: int  # 1 for the first brief of this topic, 2 after one rewrite, ...
+    written_at: datetime
+    model: str
+    count: int  # how many items it was written from
+    new_since: int  # items that joined the topic after it was written
+    overview: str
+    key_ideas: list[BriefPoint]
+    agreements: list[BriefPoint]
+    disagreements: list[BriefPoint]
+    read_in_full: list[BriefPick]
+    skip: list[BriefPick]
+    refs: list[BriefRef]
 
 
 class TopicPart(BaseModel):
@@ -103,6 +154,7 @@ class ItemPage(BaseModel):
     statuses: dict[str, int]  # "open", "done", "all": the same filters, ignoring the status one
     minutes_left: int  # estimated minutes of the items not done yet, ignoring the status filter
     topic: Topic | None = None
+    brief: TopicBrief | None = None  # the topic's latest brief, on a topic's page
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,8 +175,27 @@ class _Flags:
         )
 
 
+def _ranks() -> Subquery:
+    """Every topic item's place in its topic: most typical first, the order of a topic's page."""
+    return (
+        select(
+            Item.id.label("item_id"),
+            ClusterMember.cluster_id,
+            func.row_number()
+            .over(
+                partition_by=ClusterMember.cluster_id,
+                order_by=(ClusterMember.score.desc().nulls_last(), Item.id),
+            )
+            .label("rank"),
+        )
+        .join(ClusterMember, ClusterMember.entity_id == Item.entity_id)
+        .subquery("ranks")
+    )
+
+
 def _cards(flags: _Flags) -> Select:
     """Card columns only: never raw_content, which can be megabytes."""
+    ranks = _ranks()
     return (
         select(
             Item.id,
@@ -141,6 +212,7 @@ def _cards(flags: _Flags) -> Select:
             Item.content_meta["author"].astext.label("author"),
             ClusterMember.cluster_id,
             Cluster.label.label("topic_label"),
+            ranks.c.rank,
             flags.ready.label("ready"),
             flags.queued.label("queued"),
             flags.has_text.label("has_text"),
@@ -148,6 +220,7 @@ def _cards(flags: _Flags) -> Select:
         .join(Entity, Entity.id == Item.entity_id)
         .outerjoin(ClusterMember, ClusterMember.entity_id == Item.entity_id)
         .outerjoin(Cluster, Cluster.id == ClusterMember.cluster_id)
+        .outerjoin(ranks, ranks.c.item_id == Item.id)
     )
 
 
@@ -181,6 +254,7 @@ def _card(row: Any) -> Card:
         saved_at=row.saved_at,
         topic_id=row.cluster_id,
         topic_label=row.topic_label,
+        rank=row.rank,
         reading=_reading(row),
     )
 
@@ -353,6 +427,58 @@ def list_items(
         statuses=statuses,
         minutes_left=minutes_left,
         topic=found,
+        brief=topic_brief(session, topic) if topic is not None else None,
+    )
+
+
+def topic_brief(session: Session, topic: int) -> TopicBrief | None:
+    """The topic's latest brief, with the items it cites, or None if it has none yet."""
+    versions = session.execute(
+        select(Brief.id, Brief.created_at, Brief.model, Brief.body, Brief.entity_ids)
+        .where(Brief.cluster_id == topic)
+        .order_by(Brief.id.desc())
+    ).all()
+    if not versions:
+        return None
+    latest = versions[0]
+    body: dict[str, Any] = latest.body or {}
+    points = {key: [BriefPoint(**p) for p in body.get(key, ())] for key in _POINT_KEYS}
+    picks = {key: [BriefPick(**p) for p in body.get(key, ())] for key in _PICK_KEYS}
+    cited = list(
+        dict.fromkeys(
+            [i for values in points.values() for p in values for i in p.items]
+            + [p.item for values in picks.values() for p in values]
+        )
+    )
+    ranks = _ranks()
+    refs = [
+        BriefRef(item_id=item_id, title=title or url, url=url, rank=rank)
+        for item_id, title, url, rank in session.execute(
+            select(
+                Item.id,
+                func.coalesce(func.nullif(Item.title, ""), Entity.title),
+                Item.url,
+                ranks.c.rank,
+            )
+            .join(Entity, Entity.id == Item.entity_id)
+            .outerjoin(ranks, (ranks.c.item_id == Item.id) & (ranks.c.cluster_id == topic))
+            .where(Item.id.in_(cited))
+        )
+    ]
+    members = set(
+        session.scalars(select(ClusterMember.entity_id).where(ClusterMember.cluster_id == topic))
+    )
+    return TopicBrief(
+        id=latest.id,
+        version=len(versions),
+        written_at=latest.created_at,
+        model=latest.model,
+        count=len(latest.entity_ids),
+        new_since=len(members - set(latest.entity_ids)),
+        overview=str(body.get("overview", "")),
+        refs=sorted(refs, key=lambda r: (r.rank is None, r.rank or 0, r.item_id)),
+        **points,
+        **picks,
     )
 
 

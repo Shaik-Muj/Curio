@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from backlog_brain.config import PROJECT_ROOT, Settings
 from backlog_brain.enrich import Services
 from backlog_brain.fetchers import Fetchers, Snippet, TranscriptUnavailableError
-from backlog_brain.llm import ClusterName, Enrichment
+from backlog_brain.llm import BriefAnswer, BriefPick, BriefPoint, ClusterName, Enrichment
 from backlog_brain.prompts import PromptTemplates
 
 ARTICLE_HTML = """<!doctype html>
@@ -49,6 +49,18 @@ DEFAULT_CARD = Enrichment(
     why_saved_guess="Probably saved to build a job queue without Redis.",
 )
 
+DEFAULT_BRIEF = BriefAnswer(
+    overview="These items explain how to run background jobs on Postgres.",
+    key_ideas=[
+        BriefPoint(text="One table with SKIP LOCKED is enough for a queue.", item_numbers=[1, 2]),
+        BriefPoint(text="Retries need an attempt counter.", item_numbers=[2]),
+    ],
+    agreements=[BriefPoint(text="Both skip Redis.", item_numbers=[1, 2])],
+    disagreements=[],
+    read_in_full=[BriefPick(item_number=1, reason="It has the full worked example.")],
+    skip=[BriefPick(item_number=2, reason="The summary gives the point.")],
+)
+
 
 class FakeLLM:
     model = "fake-haiku"
@@ -58,6 +70,8 @@ class FakeLLM:
         self.error = error
         self.calls: list[tuple[str, str]] = []
         self.cluster_names: list[ClusterName] = []  # answers in order; then "Topic 1", "Topic 2"...
+        self.briefs: list[BriefAnswer] = []  # answers in order; then DEFAULT_BRIEF
+        self.errors: list[Exception] = []  # raised once each, in order, before answering
 
     def params(self) -> dict[str, object]:
         return {"effort": "low", "max_tokens": 4096}
@@ -66,8 +80,12 @@ class FakeLLM:
         self, system: str, user: str, schema: type[BaseModel]
     ) -> tuple[Any, int | None, int | None]:
         self.calls.append((system, user))
+        if self.errors:
+            raise self.errors.pop(0)
         if self.error is not None:
             raise self.error
+        if schema is BriefAnswer:
+            return (self.briefs.pop(0) if self.briefs else DEFAULT_BRIEF), 1500, 600
         if schema is ClusterName:
             if self.cluster_names:
                 return self.cluster_names.pop(0), 800, 40

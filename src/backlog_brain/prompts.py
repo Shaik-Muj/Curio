@@ -14,6 +14,7 @@ from string import Template
 
 ENRICH = "enrich"
 CLUSTER = "cluster"
+BRIEF = "brief"
 
 
 @dataclass(frozen=True, slots=True)

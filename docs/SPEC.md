@@ -3,8 +3,9 @@
 Status: **Phase 1 complete** (Claude *projects* import deferred, D21). **Phase 2 (enrichment)
 complete and verified on real data**: the user's 4 Claude chats were enriched with
 claude-haiku-5-5 for about ₹0.15 in total (§12). **Phase 3 (topic clustering) complete.** A
-local web page shows the library (D39, redesigned D40).
-Last updated 2026-12-12.
+local web page shows the library (D39, redesigned D40). **Phase 4 (topic briefs) complete**:
+written by Groq's free gpt-oss-120b (D42, D43) and shown on each topic's page.
+Last updated 2026-12-13.
 
 This document captures the plan. Everything marked **(user)** came from the original brief or a
 direct answer. Everything marked **(default)** is a choice made while implementing that the user
@@ -155,9 +156,13 @@ new key.
 - **cluster_members**: (cluster_id → clusters CASCADE, entity_id → entities CASCADE) PK, score (cosine
   similarity to the centroid), added_at (kept across rebuilds while the entity stays in the same
   cluster). `entity_id` is UNIQUE: an entity is in at most one cluster.
-- **briefs**: id, cluster_id → clusters (NULL, ON DELETE SET NULL so briefs survive re-clustering), model, content (markdown), created_at
-
-`briefs` is deliberately minimal and expected to change in Phase 4.
+- **briefs** (extended in migration 0004): id, cluster_id → clusters (NULL, ON DELETE SET NULL so
+  briefs survive re-clustering), cluster_label (the topic's name when written), model, content
+  (markdown, what `backlog brief` prints), body (jsonb: overview, key_ideas, agreements,
+  disagreements, read_in_full, skip, with item ids), entity_ids (the members it was written from),
+  request_key (its `llm_cache` key: the same key again means nothing changed), prompt_version,
+  input_tokens, output_tokens, created_at. A rewrite adds a row, so a topic's rows are its version
+  history; the newest one is shown.
 
 ### events: append-only log (user)
 
@@ -190,7 +195,8 @@ Event types defined so far:
 | `clusters_rebuilt` | `backlog cluster` saved a full rebuild (Phase 3) | method, embedding_model, clusters, ungrouped (entity ids), kept, removed, naming (calls, tokens, error) |
 | `cluster_joined` | `backlog cluster --incremental` placed a new entity | cluster_id, similarity, needed |
 | `status_changed` | an item's status changed, e.g. "Mark as done" on the web page (D39) | from, to |
-| `brief_generated`, `entity_merged` | Phase 4+ | to be defined with their phase |
+| `brief_generated` | `backlog briefs` saved a topic brief (Phase 4) | brief_id, cluster_id, label, reason (new, grew, asked), model, prompt_version, items, shown, cache_hit, input_tokens, output_tokens, dropped (points left out because they cited no listed item) |
+| `entity_merged` | Phase 6+ | to be defined with its phase |
 
 Source-specific metadata lives in the `captured` payload rather than a new `items` column
 **(default)**. If the librarian needs to query it often, promote it to an `items.source_meta jsonb`
@@ -410,7 +416,8 @@ place (`backlog_brain.config.Settings`). Phase 1 keys: `POSTGRES_USER`, `POSTGRE
 `YOUTUBE_PAUSE_EVERY` (10), `YOUTUBE_PAUSE_SECONDS` (600, the maximum), `PROMPTS_DIR` (repo
 `prompts/`). Phase 3 keys: `CLUSTER_MIN_SIZE` (4), `CLUSTER_MIN_SAMPLES` (1),
 `CLUSTER_SELECTION` (leaf), `CLUSTER_UMAP_DIMS` (0 = off), `CLUSTER_UMAP_NEIGHBORS` (5),
-`CLUSTER_SEED` (42).
+`CLUSTER_SEED` (42). Phase 4 keys: `GROQ_API_KEY`, `BRIEF_MODEL` (openai/gpt-oss-120b),
+`BRIEF_EFFORT` (medium), `BRIEF_MAX_TOKENS` (4096), `BRIEF_MAX_ITEMS` (25), `BRIEF_MIN_NEW` (3).
 
 ## 10. Testing
 
@@ -449,7 +456,7 @@ Sample data **(user)**: synthetic Chrome/YouTube fixtures now; real exports go i
 | 1 | Foundation (above) | complete |
 | 2 | Enrichment worker (user, D24; details below) | complete; verified live 2026-11-29 |
 | 3 | Topic clustering (user, scoped below) | complete; first real run 2026-12-01 (a draft on 56 items; redo once the YouTube backlog is in) |
-| 4 | Synthesized briefs per cluster; not Sonnet, model TBD (user, scoped below) | planned |
+| 4 | Synthesized briefs per cluster; Groq gpt-oss-120b, free (user, D42; scoped below) | complete; all 9 topics briefed 2026-12-12/13 (D43) |
 | 5 | MCP server (FastMCP), stdio + streamable HTTP (user, scoped below) | planned |
 | UI | Local web page: topics, lists, word search, mark as done, save a link (user, D39) | complete 2026-12-07; redesigned 2026-12-08 (D40) |
 | 6+ | **Librarian (proposed):** entity merging/dedupe, stale-item follow-ups, weekly "what I learned" notes, more importers (X API, Chrome Reading List) | proposed, not confirmed |
@@ -513,14 +520,43 @@ steadiness runs):
 | HDBSCAN leaf, min size 3, no UMAP | 14 (the extra 5 have 3 items each, one of them a mixed bag) | 72 |
 
 **Phase 4: synthesized briefs per cluster.**
-- **Model: not Sonnet** (user, D32). Choose between Haiku (recommended,
-  ~₹0.20 per brief), Gemini free, Groq free and local Phi-3.5-mini before building.
+- **Model: Groq's free `openai/gpt-oss-120b`** (user, D42; not Sonnet, D32).
 - The model writes one brief per cluster: key ideas, where sources agree or disagree, what's worth
   reading in full (max 3 items, with reasons), and what can be skipped because the summary is
   enough.
 - Every claim links back to source items by id/url.
 - Regenerate only when a cluster gains ≥3 new members, or on demand.
 - Briefs are stored with version history; `backlog brief <cluster>` prints one as markdown.
+
+How it works (`backlog_brain.briefs`, D43):
+1. **Plan**: every topic with no brief, or with at least `BRIEF_MIN_NEW` (3) members that are not
+   in its latest brief, gets one. `--topic N` rewrites one topic and `--all` every topic on demand,
+   but a request whose `llm_cache` key equals the latest brief's (same items, prompts, model and
+   settings) is skipped as "unchanged". `--dry-run` only shows the plan.
+2. **Prompt**: the topic's name and description, then its `BRIEF_MAX_ITEMS` (25) most typical
+   members, numbered [1], [2] ... in score order: title, kind (video and channel, or bookmark and
+   site), minutes, summary and tags. Never the full text: Groq's free plan allows 8,000 tokens a
+   minute (the largest topic, 19 items, is about 3,800 tokens in). Prompts are
+   `prompts/brief_*.md`.
+3. **Call** `GroqLLM` (`llm.py`): Groq's OpenAI-compatible chat API over httpx2 with a strict JSON
+   schema (`llm.BriefAnswer`), `reasoning_effort` and `include_reasoning: false`, through
+   `llm_cache`. A 429 waits as long as Groq's `retry-after` says (plus 1 s), up to 3 tries; a wait
+   over 90 s means a daily limit and stops the run, as a missing or refused key does. Other errors
+   fail that topic and the run moves on. No fallback to a paid model.
+4. **Check**: prompt numbers become item ids; numbers that are not in the list are dropped, and so
+   is a point left without any item. At most 6 key ideas, 3 agreements, 3 disagreements, 3 to
+   read in full; nothing is both "read" and "skip". No overview or no key idea fails the topic.
+5. **Save** under the cluster lock, only if the topic's members did not change meanwhile: a new
+   `briefs` row (body with item ids, markdown, members, request key, tokens) and a
+   `brief_generated` event.
+
+On the page, a topic's cards are numbered by their place in the topic (`rank`), the same in every
+tab, so a brief's "03" is always card 03: it scrolls to the card, or opens the item when the card
+is not on screen. The page shows the newest brief, its date, and how many items joined since. It
+never calls Groq itself; without a brief it shows the `backlog briefs` command.
+
+First run (2026-12-12): 9 briefs in about 4 minutes with short waits between topics; about
+19,400 tokens in and 19,600 out (the model's reasoning counts as output), free.
 
 **Phase 5: MCP server** using the official Python MCP SDK (FastMCP).
 - Tools: `add_to_backlog(url?, title?, note)`, `search_backlog(query, source?, status?)` (hybrid:
@@ -618,20 +654,24 @@ re-run of item 2 was a cache hit. Observation for tuning: an empty chat yields g
 | D40 | Page redesigned to the user's own mockup (final version, 2026-12-08): dark page with one lime accent; "the shelf" on the home page draws one spine per saved thing (in a topic, not in a topic, waiting); a bright tile per topic (the colour follows the topic id, so it never changes; topics are numbered 01, 02 ... by size); topic pages with one progress brick per item, All / To do / Done tabs, numbered tick boxes (with Undo) and an empty box where the Phase 4 brief will go. The home page's source and status filters narrow the topic tiles in place; list pages open on All. The "Read the next 20" button is left out (user's choice): the waiting panel shows the worker command, with a Copy button, only when something is queued. Fonts (Bricolage Grotesque, JetBrains Mono) bundled locally under the SIL OFL | user (design; no button), default (local fonts, colours by id, tabs open on All) |
 | D41 | Videos Curio could not read. (a) Cards made from the title while YouTube was blocking us (23 on 2026-11-30) are re-read: `backlog enrich --redo-blocked` queues items that have no text and a recorded block error (`IpBlocked`, `RequestBlocked`), then `backlog worker --once --max-jobs 20` reads them in a small batch. On 2026-12-11 a batch of 20 went through, and a second batch the same day was refused at the first video: one batch of up to 20 a day. (b) Videos with captions turned off or that are gone (13) are not transcribed (no Gemini, no local speech-to-text): the page shows them as a plain card (title, channel, length, Open) with no summary guessed from the title; the guess stays in the database. A summary from title + description would also be acceptable; not built. Videos only: title-only bookmarks keep their card | user (2026-12-11) |
 | D32 | No Sonnet (overrides the brief's "claude-sonnet-5-5 for cluster briefs"). Phase 4 uses Haiku, Gemini free, Groq free or local Phi-3.5, decided when Phase 4 starts | user |
+| D42 | Phase 4 briefs use **Groq's free plan with `openai/gpt-oss-120b`** (chosen 2026-12-12 over Haiku). Checked that day: free plan 30 requests/min, 1,000/day, 8,000 tokens/min, 200,000/day; strict JSON-schema output supported; Groq keeps no inputs/outputs by default (logs up to 30 days only for troubleshooting or abuse; Zero Data Retention can be switched on). The Llama models were shut down on 2026-08-16. The key lives in a gitignored file (`*.key.txt`) | user (model), default (details) |
+| D43 | Phase 4 as built (plan approved 2026-12-12): briefs are written from the cards only (title, summary, tags), never full text, to fit the free plan; at most the 25 most typical members are sent; `backlog briefs` is run by hand (not by the worker, never from the page); `--topic N` and `--all` rewrite on demand, skipping requests that did not change; a topic page numbers its cards by their place in the topic so a brief's numbers match; on a rate limit it waits as Groq says, and stops at a daily limit or a bad key, with no paid fallback. Prompt wording after reading the first briefs: at most 5 "skip" items, only real disagreements, numbers never written inside sentences. The key moved into `.env` as `GROQ_API_KEY` | user (plan), default (details) |
 
 ## 14. Open questions
 
 1. **Claude projects**: how should projects map to items? Decide after inspecting a
    `projects-000.zip` from a future export (D21).
 2. API auth (bearer token from `.env`) before moving to the cloud.
-3. Phase 4 scope above is a proposal.
+3. **Resolved (D42, D43).** Phase 4 scope above is a proposal.
 4. Should some items (e.g. personal Claude chats) be excluded from being sent to Claude?
-   Currently every item is enriched (D24).
+   Currently every item is enriched (D24). Briefs also send the cards of a topic's members to
+   Groq; on 2026-12-12 no Claude chat was in any topic (only YouTube videos and bookmarks).
 5. PDF links: extract text (would need a PDF library), or keep URL + title only?
 6. Skip enrichment for items with neither content nor a real title (empty chats, deleted or
    private videos)? They get meaningless cards today (4 videos so far) that could pollute Phase 3.
 7. Other LLM providers (local Phi-3.5/Qwen on the user's GPU, Groq, Gemini, OpenRouter) as a
-   setting next to Claude: discussed 2026-11-29, not decided. `llm.LLM` is already the seam.
+   setting next to Claude: discussed 2026-11-29. Briefs now use Groq (D42, `llm.GroqLLM`); cards
+   and topic names stay on Haiku. Moving those too is not decided. `llm.LLM` is the seam.
 8. The worker opens any http(s) link, including localhost and private network addresses. Raised
    2026-11-30 and set aside by the user, because the real data contains none. Revisit before
    Phase 5, when links could arrive from a chat.
@@ -643,7 +683,8 @@ re-run of item 2 was a cache hit. Observation for tuning: an empty chat yields g
     dedupe key suppresses the new job and the new text isn't enriched. Rare with one user; not fixed.
 11. Some Chrome bookmarks carry the previous page's title (4 of 39 so far: items 27, 31, 37, 40). The
     card's summary is right, the stored title is wrong, and it is part of the embedded text. Prefer
-    the fetched page's own title? Not decided.
+    the fetched page's own title? Not decided. Since Phase 4 the wrong titles also show in briefs
+    (e.g. two different articles under one title in the agents topic).
 12. Should the worker run the incremental join by itself after each enrichment? Not decided (D36).
 13. YouTube sometimes serves a caption track in another language: 2 videos (items 120, 128) were
     read from Arabic captions, most likely an auto-translated track, so their cards say

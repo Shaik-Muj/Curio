@@ -1,8 +1,9 @@
 # Prompts
 
-These are the prompts sent to Claude Haiku: `enrich_*` by the worker for every saved item, and
-`cluster_*` by `backlog cluster` for every topic group that needs a name. Edit them freely; they
-are read fresh on every run.
+These are the prompts sent to the models: `enrich_*` by the worker for every saved item and
+`cluster_*` by `backlog cluster` for every topic group that needs a name (both to Claude Haiku),
+and `brief_*` by `backlog briefs` for every topic's brief (to Groq's gpt-oss-120b). Edit them
+freely; they are read fresh on every run.
 
 | File | What it is |
 |---|---|
@@ -10,10 +11,17 @@ are read fresh on every run.
 | `enrich_user.md` | The per-item message, built from the placeholders below |
 | `cluster_system.md` | How to name a topic group |
 | `cluster_user.md` | The per-group message: `$count`, `$current_name`, `$taken_names`, `$members` |
+| `brief_system.md` | How to write a topic's brief: what each part holds and how to cite items |
+| `brief_user.md` | The per-topic message: `$label`, `$description`, `$count`, `$shown`, `$items` |
 
-The answer's *shape* is fixed in code (`backlog_brain/llm.py`, class `Enrichment`): 3 summary
-lines, tags, est_minutes and why_saved_guess (class `ClusterName`: label and description). So you never need to describe JSON here; tune the
-wording, tone and rules instead.
+The answer's *shape* is fixed in code (`backlog_brain/llm.py`): class `Enrichment` (3 summary
+lines, tags, est_minutes and why_saved_guess), class `ClusterName` (label and description) and
+class `BriefAnswer` (overview, key ideas, agreements, disagreements, read in full, skip, each
+citing item numbers). So you never need to describe JSON here; tune the wording, tone and rules
+instead.
+
+After editing `brief_*`, `uv run backlog briefs --all` rewrites every topic's brief (free; the
+old versions are kept). A topic whose items and prompts did not change is skipped.
 
 ## Placeholders in `enrich_user.md`
 
