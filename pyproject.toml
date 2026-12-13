@@ -11,6 +11,7 @@ dependencies = [
     "anthropic>=2.14.0",
     "fastapi>=0.165.0",
     "httpx2>=2.16.2",
+    "mcp>=2,<3",
     "numpy>=2.5.5",
     "pgvector>=0.5.1",
     "psycopg[binary]>=3.3.9",

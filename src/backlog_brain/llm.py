@@ -14,9 +14,8 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
-import anthropic
 import httpx2
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
@@ -24,6 +23,9 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, sessionmaker
 
 from backlog_brain.models import LlmCache
+
+if TYPE_CHECKING:  # the SDK takes seconds to import: only commands that call Claude load it
+    import anthropic
 
 
 class Enrichment(BaseModel):
@@ -132,6 +134,8 @@ class AnthropicLLM:
     def _get_client(self) -> anthropic.Anthropic:
         # Created on first use, so commands that never call Claude work without a key.
         # api_key=None lets the SDK resolve ANTHROPIC_API_KEY / auth token / `ant` profile.
+        import anthropic
+
         if self._client is None:
             try:
                 self._client = (
@@ -146,6 +150,8 @@ class AnthropicLLM:
     def complete[T: BaseModel](
         self, system: str, user: str, schema: type[T]
     ) -> tuple[T, int | None, int | None]:
+        import anthropic
+
         client = self._get_client()
         try:
             response = client.messages.parse(

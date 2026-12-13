@@ -17,6 +17,8 @@
     x: { label: 'X post', one: 'X post', many: 'X posts', long: 'X posts', from: 'X', icon: 'link', kind: 'other' },
     manual: { label: 'Link', one: 'link', many: 'links', long: 'links you added', from: 'links you added', icon: 'link', kind: 'other' },
   };
+  // A note saved from a Claude chat without a link (D44) is a manual save with no URL.
+  const NOTE = { label: 'Note', icon: 'chat', kind: 'other' };
   const HOME_STATUSES = [['open', 'Not done yet'], ['done', 'Done'], ['all', 'Everything']];
   const LIST_TABS = [['all', 'All'], ['open', 'To do'], ['done', 'Done']];
   const READING = {
@@ -809,7 +811,7 @@
   }
 
   function fillCard(li, c, opts) {
-    const source = sourceOf(c.source);
+    const source = c.url ? sourceOf(c.source) : NOTE;
     const where = c.source === 'youtube' ? ['YouTube', c.author].filter(Boolean).join(' · ') : c.site;
     const url = safeUrl(c.url);
     const done = c.status === DONE;

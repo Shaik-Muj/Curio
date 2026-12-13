@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from backlog_brain import briefs as topic_briefs
 from backlog_brain import clustering, jobs
-from backlog_brain.config import get_settings
+from backlog_brain.config import Settings, get_settings
 from backlog_brain.db import make_engine, make_session_factory
 from backlog_brain.enrich import (
     EnrichOutcome,
@@ -708,6 +708,82 @@ def serve(
         reload=reload,
         log_level=settings.log_level.lower(),
     )
+
+
+@app.command("mcp")
+def mcp_command(
+    http: Annotated[
+        bool, typer.Option("--http", help="Serve over HTTP on 127.0.0.1 (for testing), not stdio")
+    ] = False,
+    port: Annotated[int, typer.Option(help="The port for --http")] = 8765,
+    check: Annotated[
+        bool,
+        typer.Option("--check", help="Don't serve: list the tools, show the topics, run a search"),
+    ] = False,
+    query: Annotated[
+        str, typer.Option(help="What --check searches for")
+    ] = "running language models on a laptop",
+) -> None:
+    """Curio's MCP server for Claude Code. Claude Code starts it by itself (see docs/SPEC.md)."""
+    from backlog_brain import mcp_server
+
+    settings = get_settings()
+    if check:
+        _mcp_check(settings, query)
+        return
+    if http:
+        console.print(
+            f"MCP over HTTP at [bold]http://127.0.0.1:{port}/mcp[/bold], reachable from this "
+            "computer only. Ctrl+C stops it.",
+            highlight=False,
+        )
+    # In stdio mode stdout belongs to the protocol: print nothing before or while serving.
+    mcp_server.serve(settings, http=http, port=port)
+
+
+def _mcp_check(settings: Settings, query: str) -> None:
+    """Talk to the server in-process, the way Claude Code would, and show what it answers."""
+    import anyio
+    from mcp import Client
+
+    from backlog_brain import mcp_server
+
+    with _session_factory() as factory:
+        server = mcp_server.build_server(factory, settings, mcp_server.local_embedder(settings))
+
+        async def run() -> tuple[Any, Any, Any]:
+            async with Client(server) as client:
+                tools = await client.list_tools()
+                topics = await client.call_tool("list_clusters", {})
+                found = await client.call_tool("search_backlog", {"query": query, "limit": 8})
+                return tools, topics, found
+
+        tools, topics, found = anyio.run(run)
+
+    console.print(
+        f"[bold]{len(tools.tools)} tools:[/bold] " + ", ".join(t.name for t in tools.tools)
+    )
+    if topics.is_error or found.is_error:
+        for result in (topics, found):
+            for block in result.content:
+                console.print(f"[red]{getattr(block, 'text', block)}[/red]", highlight=False)
+        raise typer.Exit(1)
+    data = topics.structured_content or {}
+    console.print(
+        f"[bold]{len(data.get('topics', []))} topics[/bold], {data.get('total_items')} items "
+        f"({data.get('done_items')} done, {data.get('not_read_yet')} not read yet)"
+    )
+    results = (found.structured_content or {}).get("results", [])
+    console.print(f'[bold]Search[/bold] "{query}": {len(results)} found', highlight=False)
+    for hit in results:
+        console.print(
+            f"  {hit['id']:>4}  {escape(f'[{hit["matched"]:>7}]')}  {escape(hit['title'][:80])}"
+            f"  [dim]{escape(hit.get('topic') or '')}[/dim]",
+            highlight=False,
+        )
+    note = (found.structured_content or {}).get("note")
+    if note:
+        console.print(f"[yellow]{note}[/yellow]", highlight=False)
 
 
 if __name__ == "__main__":

@@ -42,6 +42,7 @@ _CONTENT_DESCRIPTIONS = {
     "video": "video transcript",
     "post": "the post's text",
     "chat": "transcript of my chat with Claude",
+    "note": "a note saved without a link, written in a chat with Claude",
 }
 
 
@@ -114,8 +115,8 @@ class _Snapshot:
     id: int
     entity_id: int
     source: str
-    url: str
-    canonical_url: str
+    url: str | None  # None for a note without a link (D44)
+    canonical_url: str | None
     title: str | None
     saved_at: datetime
     raw_content: str | None
@@ -135,7 +136,7 @@ def enrich_item(
 
     # 1. fetch, when there is no content yet (Claude chats already carry their transcript)
     fetch_note = "not needed"
-    if snap.source != "claude" and snap.raw_content is None:
+    if snap.url is not None and snap.source != "claude" and snap.raw_content is None:
         try:
             result = services.fetchers.fetch(snap.url, snap.canonical_url, snap.source)
         except FetchBlockedError as exc:  # no card from a title alone: keep the item waiting
@@ -426,7 +427,9 @@ def _content_for_prompt(content: str | None, limit: int) -> tuple[str, bool]:
 
 def _placeholders(snap: _Snapshot, content: str, truncated: bool) -> dict[str, str]:
     meta = snap.content_meta
-    kind = meta.get("kind") or ("chat" if snap.source == "claude" else "article")
+    kind = meta.get("kind") or (
+        "chat" if snap.source == "claude" else "note" if snap.url is None else "article"
+    )
     lines = []
     if meta.get("author"):
         label = {"video": "Channel", "post": "Author"}.get(kind, "Author")
@@ -440,7 +443,7 @@ def _placeholders(snap: _Snapshot, content: str, truncated: bool) -> dict[str, s
     description = _CONTENT_DESCRIPTIONS.get(kind, "content") if content else "not available"
     return {
         "source": snap.source,
-        "url": snap.url,
+        "url": snap.url or "(none: a note)",
         "title": snap.title or "(no title)",
         "saved_at": snap.saved_at.date().isoformat(),
         "user_note": snap.why_saved or "(none)",

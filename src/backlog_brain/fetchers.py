@@ -10,12 +10,17 @@ fail the same way. The worker then stops and keeps the videos waiting (D33).
             the last caption's end time, else `lengthSeconds` on the public watch page (D26)
 * X posts:  api.fxtwitter.com, then publish.twitter.com oEmbed
 * Claude chats: nothing to fetch; the imported transcript is the content
+
+Links that point at this computer or a private network are refused (D44, SPEC §14 #8): every
+request, including each redirect, is checked first (`refuse_private_addresses`).
 """
 
 from __future__ import annotations
 
 import html as html_lib
+import ipaddress
 import re
+import socket
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -78,6 +83,42 @@ class TranscriptUnavailableError(Exception):
 
 class FetchBlockedError(Exception):
     """The site is refusing this connection for now: stop and try again later."""
+
+
+class PrivateAddressError(httpx2.RequestError):
+    """The link points at this computer or a private network, so the worker won't open it."""
+
+
+def _resolve(host: str) -> list[str]:
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError:
+        return []  # the request itself will then fail with an ordinary network error
+    return [str(info[4][0]) for info in infos]
+
+
+def refuse_private_addresses(
+    resolve: Callable[[str], list[str]] = _resolve,
+) -> Callable[[httpx2.Request], None]:
+    """A request hook that refuses hosts on this computer or a private network.
+
+    httpx2 calls request hooks before every request it sends, redirects included. A host that
+    resolves to any non-public address is refused. Known limit: the address is looked up again
+    when connecting, so a host that changes its answer in between (DNS rebinding) gets through.
+    """
+
+    def check(request: httpx2.Request) -> None:
+        host = request.url.host
+        try:
+            addresses = [ipaddress.ip_address(host)]
+        except ValueError:
+            addresses = [ipaddress.ip_address(a.split("%")[0]) for a in resolve(host)]
+        if any(not address.is_global for address in addresses):
+            raise PrivateAddressError(
+                f"refused: {host} is on this computer or a private network", request=request
+            )
+
+    return check
 
 
 class Pacer:
@@ -168,7 +209,10 @@ class Fetchers:
     @classmethod
     def create(cls, timeout: float, max_bytes: int, youtube_pacer: Pacer | None = None) -> Fetchers:
         client = httpx2.Client(
-            timeout=timeout, follow_redirects=True, headers={"User-Agent": USER_AGENT}
+            timeout=timeout,
+            follow_redirects=True,
+            headers={"User-Agent": USER_AGENT},
+            event_hooks={"request": [refuse_private_addresses()]},
         )
         try:
             transcripts: TranscriptSource | None = YouTubeTranscriptSource()

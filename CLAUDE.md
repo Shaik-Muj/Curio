@@ -14,8 +14,10 @@ D24–D31). The user's `ANTHROPIC_API_KEY` is in `.env`. Phase 1 is complete; th
 after the YouTube backlog was read, 9 groups over 148 items). **The local web page is
 built** (D39): `backlog serve`, then open http://127.0.0.1:8000. **Phase 4 (topic briefs) is
 complete** (D42, D43): Groq's free gpt-oss-120b writes one brief per topic; the user's
-`GROQ_API_KEY` is in `.env`. Phase 5 (MCP server) is scoped in SPEC §12 and not started; ask
-before starting it, and about anything its scope doesn't cover.
+`GROQ_API_KEY` is in `.env`. **Phase 5 (MCP server) is complete** (D44, D45): Claude Code starts
+`backlog mcp` by itself (registered once at local scope, see SPEC §12). "Going online" (hosting,
+Google login, sharing from phone and Chrome, a claude.ai connector, pricing; SPEC §14 #14) is
+only proposed: ask before starting it.
 
 ## Environment (Windows machine, PowerShell 5.1)
 
@@ -63,6 +65,10 @@ uv run backlog briefs --dry-run            # which topic briefs would be written
 uv run backlog briefs                      # write missing/out-of-date briefs (Groq free plan)
 uv run backlog briefs --topic 4            # rewrite one topic's brief now (--all: every topic)
 uv run backlog brief 4                     # print topic 4's latest brief as markdown
+uv run backlog mcp --check                 # MCP server: list tools, show topics, run one search
+uv run backlog mcp --http                  # MCP over HTTP on 127.0.0.1:8765, for testing only
+                                           # (Claude Code itself runs `backlog mcp` over stdio)
+claude mcp get curio                       # is Claude Code connected to it?
 uv run pytest                              # all tests; DB tests need `docker compose up -d`
 uv run pytest -m "not db"                  # pure unit tests only (no Postgres needed)
 uv run ruff check .                        # lint (must be clean)
@@ -78,7 +84,8 @@ src/backlog_brain/
   db.py          engine + session factory
   models.py      SQLAlchemy 2 ORM models; must match migrations/ (tests/test_schema.py enforces it)
   urls.py        canonicalize(): URL normalization = the dedupe key (pure, no network)
-  capture.py     capture(): the ONE write path for a save (API and every importer)
+  capture.py     capture(): the ONE write path for a save (API, MCP and every importer); a
+                 manual save may be a note without a link (url=None, D44)
   jobs.py        Postgres job queue: enqueue / claim (FOR UPDATE SKIP LOCKED) / complete / fail
   events.py      record_event(): append-only event log
   stats.py       counts for `backlog stats`
@@ -98,13 +105,16 @@ src/backlog_brain/
   worker.py      Phase 2: run_worker() loop over enrich jobs
   clustering.py  Phase 3: find_groups() + match_groups() (pure), rebuild(), join_new(), list_clusters()
   briefs.py      Phase 4: topic_states(), write_briefs() (prompt -> Groq -> check -> save a version)
+  search.py      Phase 5: search() by meaning (pgvector) and words (full-text), merged by rank
+  mcp_server.py  Phase 5: build_server() with the 6 MCP tools for Claude Code; serve()
 prompts/         user-tunable prompt templates (enrich_*.md, cluster_*.md, brief_*.md, README)
 migrations/      Alembic, hand-written, numbered 0001_, 0002_, ...
 tests/           pytest; tests/fixtures/ holds SYNTHETIC sample exports; tests/fakes.py Phase 2 fakes
 samples/         real user exports for manual runs (gitignored, private)
 ```
 
-Write path: `source file -> parser -> ImportRecord -> capture()`, or `POST /capture -> capture()`.
+Write path: `source file -> parser -> ImportRecord -> capture()`, `POST /capture -> capture()`, or
+the MCP tool `add_to_backlog -> capture()`.
 `capture()` does canonicalize, entity upsert, item insert (or fill blanks), `captured` event, and
 `enrich` job, all in the caller's transaction.
 
@@ -163,6 +173,13 @@ Write path: `source file -> parser -> ImportRecord -> capture()`, or `POST /capt
   starts the worker. API tests use `base_url="http://127.0.0.1"` because other host names get 400.
   The look is the user's design (D40): fonts are bundled, never loaded from a CDN; a topic's colour
   comes from its id. Check visual changes with headless-Chrome screenshots, not only tests.
+- MCP server (D44, D45): in stdio mode stdout belongs to the protocol, so never print to it.
+  Tools are thin layers over library / search / capture: no network and no LLM calls in a tool
+  (a save is queued for the worker). The embedding model is read from the local cache only.
+  Keep heavy imports lazy (anthropic, torch, sentence-transformers, sklearn): startup must stay
+  well under Claude Code's MCP timeout (about 10 s now). MCP tests talk to the server through
+  the SDK's in-process `Client(server)` with a fake embedder. A note without a link is a manual
+  item whose url and canonical_url are both NULL (`ck_items_url_or_note`).
 - Phase 2 tests use the fakes in `tests/fakes.py` (`httpx2.MockTransport` web, FakeLLM,
   FakeEmbedder, FakeTranscripts). Live checks against public pages are fine manually, never in
   pytest.

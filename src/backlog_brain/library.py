@@ -8,6 +8,7 @@ yet, or read without any text). "Read" means what clustering means by it (`ready
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
@@ -49,7 +50,7 @@ class Card(BaseModel):
     id: int
     source: str
     title: str
-    url: str
+    url: str | None  # None for a note saved without a link (D44)
     site: str
     author: str | None
     summary: str | None
@@ -81,7 +82,7 @@ class BriefRef(BaseModel):
 
     item_id: int
     title: str
-    url: str
+    url: str | None
     rank: int | None  # its card number in the topic now; None if it has left the topic
 
 
@@ -234,15 +235,15 @@ def _reading(row: Any) -> Reading:
     return "not_read"
 
 
-def _site(url: str) -> str:
-    return (urlsplit(url).hostname or "").removeprefix("www.")
+def _site(url: str | None) -> str:
+    return (urlsplit(url).hostname or "").removeprefix("www.") if url else ""
 
 
 def _card(row: Any) -> Card:
     return Card(
         id=row.id,
         source=row.source,
-        title=row.title or row.url,
+        title=row.title or row.url or "(untitled note)",
         url=row.url,
         site=_site(row.url),
         author=row.author or None,
@@ -259,7 +260,7 @@ def _card(row: Any) -> Card:
     )
 
 
-def _topics(session: Session) -> list[Topic]:
+def topics(session: Session) -> list[Topic]:
     found: dict[int, Topic] = {}
     sources: dict[int, Counter[str]] = {}
     parts: dict[tuple[int, str, str], TopicPart] = {}
@@ -324,7 +325,7 @@ def overview(session: Session, model: str) -> Overview:
         done=sum(row.status == DONE for row in rows),
         ready=sum(bool(row.ready) for row in rows),
         sources=dict(Counter(row.source for row in rows).most_common()),
-        topics=_topics(session),
+        topics=topics(session),
         loose=Loose(count=len(loose), preview=[_card(row) for row in loose[:PREVIEW]]),
         waiting=Waiting(
             count=waiting.total(),
@@ -370,7 +371,7 @@ def list_items(
     """One page of cards, or None when `topic` names no topic."""
     found = None
     if topic is not None:
-        found = next((t for t in _topics(session) if t.id == topic), None)
+        found = next((t for t in topics(session) if t.id == topic), None)
         if found is None:
             return None
     flags = _Flags.build(model)
@@ -452,7 +453,7 @@ def topic_brief(session: Session, topic: int) -> TopicBrief | None:
     )
     ranks = _ranks()
     refs = [
-        BriefRef(item_id=item_id, title=title or url, url=url, rank=rank)
+        BriefRef(item_id=item_id, title=title or url or "(untitled note)", url=url, rank=rank)
         for item_id, title, url, rank in session.execute(
             select(
                 Item.id,
@@ -482,12 +483,28 @@ def topic_brief(session: Session, topic: int) -> TopicBrief | None:
     )
 
 
+def cards(session: Session, model: str, item_ids: Iterable[int]) -> dict[int, Card]:
+    """The cards of these items, by id (ids with no item are left out)."""
+    ids = list(item_ids)
+    if not ids:
+        return {}
+    rows = session.execute(_cards(_Flags.build(model)).where(Item.id.in_(ids)))
+    return {row.id: _card(row) for row in rows}
+
+
 def set_status(
-    session: Session, model: str, item_id: int, status: ItemStatus, *, actor: str
+    session: Session,
+    model: str,
+    item_id: int,
+    status: ItemStatus,
+    *,
+    actor: str,
+    note: str | None = None,
 ) -> Card | None:
     """Change one item's status and log a `status_changed` event. None if there is no such item.
 
-    Setting the status it already has changes nothing and logs nothing.
+    Setting the status it already has changes nothing and logs nothing. `note` (from the MCP
+    tool) is kept in the event only; it never overwrites the item's why_saved.
     """
     current = session.execute(
         select(Item.status, Item.entity_id).where(Item.id == item_id).with_for_update()
@@ -502,6 +519,6 @@ def set_status(
             actor=actor,
             item_id=item_id,
             entity_id=current.entity_id,
-            payload={"from": current.status, "to": str(status)},
+            payload={"from": current.status, "to": str(status)} | ({"note": note} if note else {}),
         )
     return _card(session.execute(_cards(_Flags.build(model)).where(Item.id == item_id)).one())

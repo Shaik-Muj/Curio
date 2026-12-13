@@ -89,7 +89,7 @@ class Member:
     entity_id: int
     item_id: int
     title: str
-    url: str
+    url: str | None  # None for a note without a link
     source: str
     author: str | None
     minutes: int | None
@@ -163,7 +163,7 @@ def topic_states(session: Session) -> list[TopicState]:
             Member(
                 entity_id,
                 item_id,
-                _one_line(title or "") or url,
+                _one_line(title or "") or url or "(untitled note)",
                 url,
                 source,
                 author or None,
@@ -201,12 +201,12 @@ def _one_line(value: str) -> str:
     return " ".join(value.split())
 
 
-def _site(url: str) -> str:
-    return (urlsplit(url).hostname or "").removeprefix("www.")
+def _site(url: str | None) -> str:
+    return (urlsplit(url).hostname or "").removeprefix("www.") if url else ""
 
 
 def member_text(number: int, member: Member) -> str:
-    kind = KINDS.get(member.source, "Saved link")
+    kind = KINDS.get(member.source, "Saved link") if member.url else "Note"
     if member.source == "youtube" and member.author:
         kind += f" by {_one_line(member.author)}"
     elif member.source != "youtube" and _site(member.url):
@@ -339,7 +339,9 @@ def render_markdown(
         if lines:
             out += ["", f"## {heading}", "", *lines]
     sources = [
-        f"[{n}] {members[i].title}: {members[i].url}" for i, n in numbers.items() if i in cited
+        f"[{n}] {members[i].title}: {members[i].url or '(a note, no link)'}"
+        for i, n in numbers.items()
+        if i in cited
     ]
     if sources:
         out += ["", "## Items", "", *sources]

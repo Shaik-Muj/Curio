@@ -1,8 +1,12 @@
-"""The single write path for a save (docs/SPEC.md §5, §6). Used by the API and every importer.
+"""The single write path for a save (docs/SPEC.md §5, §6). Used by the API, the MCP server and
+every importer.
 
 `capture()` runs inside the caller's transaction and does no network I/O:
 canonicalize -> entity upsert -> item insert (or merge into the existing item)
 -> `captured` / `recaptured` / `source_updated` event -> `enrich` job.
+
+A manual save may also be a note without a link (`url=None`, Phase 5, D44): it needs a title and
+its text, gets an entity of its own, and saving the same title and text again is a re-save.
 """
 
 from __future__ import annotations
@@ -26,9 +30,13 @@ IMPORT_JOB_PRIORITY = 0
 _MAX_MERGE_HOPS = 20
 
 
+class InvalidNoteError(ValueError):
+    """A save without a link that can't be a note (not manual, or no title or text)."""
+
+
 @dataclass(frozen=True, slots=True)
 class CaptureRequest:
-    url: str
+    url: str | None  # None: a note without a link (manual saves only)
     source: Source
     title: str | None = None
     note: str | None = None
@@ -44,7 +52,7 @@ class CaptureRequest:
 class CaptureResult:
     item_id: int
     entity_id: int
-    canonical_url: str
+    canonical_url: str | None  # None for a note without a link
     created: bool
     status: str
     changed: tuple[str, ...] = ()
@@ -61,7 +69,8 @@ def capture(
 ) -> CaptureResult:
     """Create the item for this save, or merge into the existing one. Idempotent.
 
-    Raises InvalidURLError (from canonicalize) before touching the database.
+    Raises InvalidURLError (from canonicalize), or InvalidNoteError for a note without a link,
+    before touching the database.
 
     Merging into an existing item normally only fills NULL fields. `refresh_from_source=True`
     (Claude chats, SPEC D19) additionally replaces the source-owned `title` and `raw_content`
@@ -73,55 +82,68 @@ def capture(
     because a repeated save is an interest signal; importers leave it False so that
     re-running an import on the same file is a no-op.
     """
-    canonical = canonicalize(request.url)
     source = Source(request.source)
-    url = _clean(request.url) or canonical
     title = _clean(request.title)
     note = _clean(request.note)
     raw_content = _clean(request.raw_content, strip=False)
     saved_at = _aware(request.saved_at) if request.saved_at else None
     source_updated_at = _aware(request.source_updated_at) if request.source_updated_at else None
 
-    existing = _find_item(session, source, canonical)
-    if existing is None:
-        entity_id = _resolve_entity(session, canonical, title)
-        item_id = session.scalar(
-            pg_insert(Item)
-            .values(
-                source=str(source),
-                url=url,
-                canonical_url=canonical,
-                title=title,
-                saved_at=saved_at or datetime.now(UTC),
-                raw_content=raw_content,
-                why_saved=note,
-                entity_id=entity_id,
+    if request.url is None:
+        if source != Source.MANUAL:
+            raise InvalidNoteError("only a manual save can be a note without a link")
+        if title is None:
+            raise InvalidNoteError("a note without a link needs a title")
+        if raw_content is None:
+            raise InvalidNoteError("a note without a link needs its text")
+        canonical: str | None = None
+        url: str | None = None
+        existing = _find_note(session, title, raw_content)
+        if existing is None:
+            entity_id = session.scalar(
+                text("INSERT INTO entities (canonical_url, title) VALUES (NULL, :t) RETURNING id"),
+                {"t": title},
             )
-            .on_conflict_do_nothing(constraint="uq_items_source_canonical_url")
-            .returning(Item.id)
-        )
-        if item_id is not None:
-            payload: dict[str, Any] = {
-                "source": str(source),
-                "url": url,
-                "canonical_url": canonical,
-                "title": title,
-                "note": note,
-                "saved_at": saved_at,
-                "meta": dict(request.meta),
-            }
-            if source_updated_at is not None:
-                payload["source_updated_at"] = source_updated_at
-            record_event(
+            created = _insert(
                 session,
-                EventType.CAPTURED,
-                actor=actor,
-                item_id=item_id,
+                source=source,
+                url=None,
+                canonical=None,
+                title=title,
+                note=note,
+                raw_content=raw_content,
+                saved_at=saved_at,
                 entity_id=entity_id,
-                payload=payload,
+                meta=request.meta,
+                source_updated_at=None,
+                actor=actor,
+                job_priority=job_priority,
             )
-            _enqueue_enrich(session, item_id, job_priority)
-            return CaptureResult(item_id, entity_id, canonical, True, str(ItemStatus.SAVED))
+            assert created is not None  # empty links never clash with the unique key
+            return created
+    else:
+        canonical = canonicalize(request.url)
+        url = _clean(request.url) or canonical
+        existing = _find_item(session, source, canonical)
+    if existing is None:
+        assert canonical is not None
+        created = _insert(
+            session,
+            source=source,
+            url=url,
+            canonical=canonical,
+            title=title,
+            note=note,
+            raw_content=raw_content,
+            saved_at=saved_at,
+            entity_id=_resolve_entity(session, canonical, title),
+            meta=request.meta,
+            source_updated_at=source_updated_at,
+            actor=actor,
+            job_priority=job_priority,
+        )
+        if created is not None:
+            return created
         # Lost a race with a concurrent capture of the same save: merge into the winner.
         existing = _find_item(session, source, canonical)
         assert existing is not None
@@ -184,6 +206,63 @@ def capture(
     )
 
 
+def _insert(
+    session: Session,
+    *,
+    source: Source,
+    url: str | None,
+    canonical: str | None,
+    title: str | None,
+    note: str | None,
+    raw_content: str | None,
+    saved_at: datetime | None,
+    entity_id: int,
+    meta: Mapping[str, Any],
+    source_updated_at: datetime | None,
+    actor: str,
+    job_priority: int,
+) -> CaptureResult | None:
+    """Insert a new item with its `captured` event and enrich job; None if it already exists."""
+    item_id = session.scalar(
+        pg_insert(Item)
+        .values(
+            source=str(source),
+            url=url,
+            canonical_url=canonical,
+            title=title,
+            saved_at=saved_at or datetime.now(UTC),
+            raw_content=raw_content,
+            why_saved=note,
+            entity_id=entity_id,
+        )
+        .on_conflict_do_nothing(constraint="uq_items_source_canonical_url")
+        .returning(Item.id)
+    )
+    if item_id is None:
+        return None
+    payload: dict[str, Any] = {
+        "source": str(source),
+        "url": url,
+        "canonical_url": canonical,
+        "title": title,
+        "note": note,
+        "saved_at": saved_at,
+        "meta": dict(meta),
+    }
+    if source_updated_at is not None:
+        payload["source_updated_at"] = source_updated_at
+    record_event(
+        session,
+        EventType.CAPTURED,
+        actor=actor,
+        item_id=item_id,
+        entity_id=entity_id,
+        payload=payload,
+    )
+    _enqueue_enrich(session, item_id, job_priority)
+    return CaptureResult(item_id, entity_id, canonical, True, str(ItemStatus.SAVED))
+
+
 def _enqueue_enrich(session: Session, item_id: int, priority: int) -> None:
     # The dedupe key means at most one active enrich job per item; a queued job will read the
     # latest content when it runs, so re-enqueueing while one is pending is unnecessary.
@@ -200,6 +279,21 @@ def _find_item(session: Session, source: Source, canonical: str) -> Item | None:
     return session.scalars(
         select(Item).where(Item.source == str(source), Item.canonical_url == canonical)
     ).one_or_none()
+
+
+def _find_note(session: Session, title: str, raw_content: str) -> Item | None:
+    """The same note saved before: a manual item without a link, with this title and text."""
+    return session.scalars(
+        select(Item)
+        .where(
+            Item.source == str(Source.MANUAL),
+            Item.url.is_(None),
+            Item.title == title,
+            Item.raw_content == raw_content,
+        )
+        .order_by(Item.id)
+        .limit(1)
+    ).first()
 
 
 def _stored_source_version(session: Session, item_id: int) -> datetime | None:

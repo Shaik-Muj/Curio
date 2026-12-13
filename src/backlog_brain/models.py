@@ -110,13 +110,18 @@ class Item(Base):
         CheckConstraint(_one_of("source", Source), name="source"),
         CheckConstraint(_one_of("status", ItemStatus), name="status"),
         CheckConstraint("est_minutes IS NULL OR est_minutes >= 0", name="est_minutes_nonnegative"),
+        # Only a manual note may lack a link (Phase 5, D44); both URL columns are empty together.
+        CheckConstraint(
+            "(url IS NULL) = (canonical_url IS NULL) AND (url IS NOT NULL OR source = 'manual')",
+            name="url_or_note",
+        ),
         Index("ix_items_tags", "tags", postgresql_using="gin"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
     source: Mapped[str] = mapped_column(Text)
-    url: Mapped[str] = mapped_column(Text)
-    canonical_url: Mapped[str] = mapped_column(Text)
+    url: Mapped[str | None] = mapped_column(Text)  # None only for a manual note (D44)
+    canonical_url: Mapped[str | None] = mapped_column(Text)
     title: Mapped[str | None] = mapped_column(Text)
     saved_at: Mapped[datetime] = mapped_column(TZ, server_default=func.now(), index=True)
     raw_content: Mapped[str | None] = mapped_column(Text)

@@ -4,7 +4,9 @@ Status: **Phase 1 complete** (Claude *projects* import deferred, D21). **Phase 2
 complete and verified on real data**: the user's 4 Claude chats were enriched with
 claude-haiku-5-5 for about ₹0.15 in total (§12). **Phase 3 (topic clustering) complete.** A
 local web page shows the library (D39, redesigned D40). **Phase 4 (topic briefs) complete**:
-written by Groq's free gpt-oss-120b (D42, D43) and shown on each topic's page.
+written by Groq's free gpt-oss-120b (D42, D43) and shown on each topic's page. **Phase 5 (MCP
+server) complete**: Claude Code can search the library, read briefs, mark items and save links
+or notes (D44, D45). "Going online" is proposed, not decided (§14 #14).
 Last updated 2026-12-13.
 
 This document captures the plan. Everything marked **(user)** came from the original brief or a
@@ -81,8 +83,8 @@ for an LLM librarian to reference than UUIDs)** and `timestamptz` columns (UTC).
 |---|---|---|
 | id | bigint PK | |
 | source | text, CHECK in (`claude`,`x`,`youtube`,`chrome`,`manual`) | |
-| url | text NOT NULL | the original URL as received |
-| canonical_url | text NOT NULL | output of `canonicalize(url)`; the dedupe key |
+| url | text NULL | the original URL as received; NULL only for a manual note saved without a link (0005, D44) |
+| canonical_url | text NULL | output of `canonicalize(url)`; the dedupe key; NULL exactly when url is |
 | title | text NULL | |
 | saved_at | timestamptz NOT NULL | when the user saved it (source timestamp if known, else capture time) |
 | raw_content | text NULL | source-provided content (Claude chat transcript), else the text the worker fetched (article text, video transcript, post text) |
@@ -98,6 +100,8 @@ for an LLM librarian to reference than UUIDs)** and `timestamptz` columns (UTC).
 | created_at / updated_at | timestamptz | row bookkeeping, distinct from saved_at |
 
 Constraints: **UNIQUE (source, canonical_url)**, which makes re-saves idempotent **(default; see §5)**.
+`ck_items_url_or_note` (0005): both URL columns are empty together, and only for `manual` items.
+A note without a link is a re-save when its title and text are the same as an earlier note's.
 Indexes: entity_id, status, saved_at, GIN(tags).
 
 ### entities: the canonical thing (user)
@@ -173,7 +177,7 @@ new key.
 | type | text NOT NULL | snake_case, past tense |
 | item_id | bigint NULL | **no FK**, so the log survives deletes and merges |
 | entity_id | bigint NULL | **no FK** |
-| actor | text NOT NULL | who did it: `api`, `import:chrome`, `cli`, later `librarian`, `worker` |
+| actor | text NOT NULL | who did it: `api`, `ui`, `mcp`, `import:chrome`, `cli`, `worker`, later `librarian` |
 | payload | jsonb NOT NULL DEFAULT '{}' | |
 
 A trigger rejects UPDATE and DELETE on `events` **(default; enforces "append-only")**. Indexes:
@@ -194,7 +198,7 @@ Event types defined so far:
 | `enrich_failed` | an enrich job failed (it may be retried) | job_id, attempt, error, will_retry |
 | `clusters_rebuilt` | `backlog cluster` saved a full rebuild (Phase 3) | method, embedding_model, clusters, ungrouped (entity ids), kept, removed, naming (calls, tokens, error) |
 | `cluster_joined` | `backlog cluster --incremental` placed a new entity | cluster_id, similarity, needed |
-| `status_changed` | an item's status changed, e.g. "Mark as done" on the web page (D39) | from, to |
+| `status_changed` | an item's status changed, e.g. "Mark as done" on the web page (D39) or `mark_status` from Claude Code (D45) | from, to, note (the user's words, MCP only, when given) |
 | `brief_generated` | `backlog briefs` saved a topic brief (Phase 4) | brief_id, cluster_id, label, reason (new, grew, asked), model, prompt_version, items, shown, cache_hit, input_tokens, output_tokens, dropped (points left out because they cited no listed item) |
 | `entity_merged` | Phase 6+ | to be defined with its phase |
 
@@ -457,9 +461,10 @@ Sample data **(user)**: synthetic Chrome/YouTube fixtures now; real exports go i
 | 2 | Enrichment worker (user, D24; details below) | complete; verified live 2026-11-29 |
 | 3 | Topic clustering (user, scoped below) | complete; first real run 2026-12-01 (a draft on 56 items; redo once the YouTube backlog is in) |
 | 4 | Synthesized briefs per cluster; Groq gpt-oss-120b, free (user, D42; scoped below) | complete; all 9 topics briefed 2026-12-12/13 (D43) |
-| 5 | MCP server (FastMCP), stdio + streamable HTTP (user, scoped below) | planned |
+| 5 | MCP server (official SDK v2), stdio for Claude Code (user, D44; scoped below) | complete 2026-12-13; connected to Claude Code and checked on real data (D45) |
 | UI | Local web page: topics, lists, word search, mark as done, save a link (user, D39) | complete 2026-12-07; redesigned 2026-12-08 (D40) |
 | 6+ | **Librarian (proposed):** entity merging/dedupe, stale-item follow-ups, weekly "what I learned" notes, more importers (X API, Chrome Reading List) | proposed, not confirmed |
+| Online | **Curio for other people (user idea, 2026-12-13):** hosted, Google login, the page fitted to phones and installable, saving with no effort (a Chrome extension, the phone's share menu, "save this chat" from claude.ai as a connector), pricing. See §14 #14 | proposed; decide after Phase 5 |
 
 ### Phases 3–5 as scoped by the user (2026-11-29)
 
@@ -558,15 +563,53 @@ never calls Groq itself; without a brief it shows the `backlog briefs` command.
 First run (2026-12-12): 9 briefs in about 4 minutes with short waits between topics; about
 19,400 tokens in and 19,600 out (the model's reasoning counts as output), free.
 
-**Phase 5: MCP server** using the official Python MCP SDK (FastMCP).
+**Phase 5: MCP server** using the official Python MCP SDK, version 2 (its `MCPServer` class is
+the renamed FastMCP) (D44).
 - Tools: `add_to_backlog(url?, title?, note)`, `search_backlog(query, source?, status?)` (hybrid:
   pgvector similarity + Postgres full-text), `list_clusters()`, `get_brief(cluster)`,
   `get_item(id)`, `mark_status(id, status, note?)`.
-- Runs over stdio for Claude Desktop now, and supports streamable HTTP for a later deployment
-  behind auth as a claude.ai custom connector (see §14 on auth).
-- `add_to_backlog` called from a chat with no URL stores the note as a `manual` item. This needs
-  a schema decision, since `items.url` is currently NOT NULL.
-- Deliverables include the Claude Desktop config snippet and a short test script.
+- Runs over stdio, started by Claude Code (the user's only client; no Claude Desktop). Streamable
+  HTTP is there for local testing only (127.0.0.1). Using Curio from claude.ai as a custom
+  connector needs it online behind a login, so that waits for the "going online" phase (D44, §14).
+- `add_to_backlog` called from a chat with no URL stores the note as a `manual` item, so
+  `items.url` may be NULL for manual notes (D44).
+- Deliverables include the Claude Code config snippet and a short check command.
+
+How it works (`backlog_brain.mcp_server`, `backlog_brain.search`; D45):
+- **Running.** Claude Code starts `uv run backlog mcp` itself (stdio) and keeps it for the
+  session; Docker must be running. stdout belongs to the protocol, so nothing else prints to it.
+  `backlog mcp --http` serves on 127.0.0.1:8765 for testing; `backlog mcp --check` lists the
+  tools, shows the topics and runs one search in-process, then exits.
+- **Tools** are thin layers over existing code: `search_backlog` → `search.search()`,
+  `list_clusters` → `library.overview()` plus brief dates, `get_brief` → `library.topic_brief()`
+  rendered as markdown that cites item ids, `get_item` → the card plus 8,000 characters of text
+  per call (`content_from` pages through long ones), `mark_status` → `library.set_status()`
+  (`to_do`, `done`, `archived`; an optional note goes into the event only), `add_to_backlog` →
+  `capture()` with `actor="mcp"` and API priority. Statuses read "to do", "done", "archived".
+  Read-only tools are marked read-only. A dead database gives a plain "start Docker Desktop"
+  error. Nothing calls Claude, Groq or the web: a save is queued for the worker.
+- **Notes without a link.** `add_to_backlog` without a url needs a title and `content` (what to
+  keep, e.g. what the chat covered); `note` is only the user's own words. The note is a manual
+  item with no URL; the worker skips fetching and cards it from its text. `content` with a url
+  is refused (Curio reads the page itself).
+- **Search.** Two lists of up to 50: by meaning (cosine similarity to the query's embedding, BGE
+  query prefix, at least 0.62) and by words (`websearch_to_tsquery` over title, summary, tags
+  and the user's note, English stemming). Merged by reciprocal rank fusion (k = 60), then one
+  item per entity; filters for source and status (open / done / all). If the model can't load,
+  it searches by words only and says so. The model is read from the local cache only, never
+  downloaded here.
+- **Speed (measured 2026-12-13).** Ready about 10 s after Claude Code starts it. The first
+  search then loads the model libraries (about 40 s on this laptop); later searches take about
+  0.3 s. Anthropic's SDK is now imported only when Claude is called, which cut startup by 15 s
+  and speeds up every `backlog` command.
+- **Connecting** (once, from the repo folder; local scope keeps personal paths out of git):
+
+  ```powershell
+  claude mcp add curio --scope local `
+    -e "UV_PROJECT_ENVIRONMENT=$env:LOCALAPPDATA\venvs\backlog-brain" -e PYTHONIOENCODING=utf-8 `
+    -- "<path to uv.exe>" run --directory "<path to this repo>" backlog mcp
+  claude mcp get curio      # Status: Connected
+  ```
 
 ### Phase 2: the enrichment worker (user)
 
@@ -656,6 +699,8 @@ re-run of item 2 was a cache hit. Observation for tuning: an empty chat yields g
 | D32 | No Sonnet (overrides the brief's "claude-sonnet-5-5 for cluster briefs"). Phase 4 uses Haiku, Gemini free, Groq free or local Phi-3.5, decided when Phase 4 starts | user |
 | D42 | Phase 4 briefs use **Groq's free plan with `openai/gpt-oss-120b`** (chosen 2026-12-12 over Haiku). Checked that day: free plan 30 requests/min, 1,000/day, 8,000 tokens/min, 200,000/day; strict JSON-schema output supported; Groq keeps no inputs/outputs by default (logs up to 30 days only for troubleshooting or abuse; Zero Data Retention can be switched on). The Llama models were shut down on 2026-08-16. The key lives in a gitignored file (`*.key.txt`) | user (model), default (details) |
 | D43 | Phase 4 as built (plan approved 2026-12-12): briefs are written from the cards only (title, summary, tags), never full text, to fit the free plan; at most the 25 most typical members are sent; `backlog briefs` is run by hand (not by the worker, never from the page); `--topic N` and `--all` rewrite on demand, skipping requests that did not change; a topic page numbers its cards by their place in the topic so a brief's numbers match; on a rate limit it waits as Groq says, and stops at a daily limit or a bad key, with no paid fallback. Prompt wording after reading the first briefs: at most 5 "skip" items, only real disagreements, numbers never written inside sentences. The key moved into `.env` as `GROQ_API_KEY` | user (plan), default (details) |
+| D44 | Phase 5 as decided by the user (2026-12-13). Claude Code is the only client (no Claude Desktop): the server runs over stdio on the laptop and Claude Code starts and stops it, so no terminal is needed (Docker must be running). The claude.ai connector waits for the "going online" phase, because claude.ai connects from Anthropic's cloud and Curio would have to be public behind a login. Built with the official `mcp` SDK v2 (`MCPServer`, the renamed FastMCP), not the separate `fastmcp` package, which adds login helpers we may want when going online. Saved Claude chats may come up in search results. `add_to_backlog` can save a note without a link (`items.url` NULL for manual notes). The worker refuses links that point at the user's own computer or private network (§14 #8) | user |
+| D45 | Phase 5 as built (2026-12-13). Search merges two lists (meaning and words) by reciprocal rank fusion (k = 60, 50 candidates each, one item per entity, BGE query prefix); the meaning cutoff is 0.62, measured on the real library (queries about nothing saved peak at 0.60–0.61). `get_item` returns 8,000 characters per call. `mark_status` takes `to_do` / `done` / `archived`; its note is kept in the event only. A note without a link is a re-save when its title and text match an earlier note. The server reads the embedding model from the local cache only and falls back to word search. Anthropic's SDK is imported only when Claude is called (startup 25 s → 10 s). Claude Code is connected at local scope, so personal paths stay out of git. The model is **not** preloaded when the server starts (user, 2026-12-13): the first search after Claude Code starts waits about 40 s, later ones about 0.3 s | default; user (no preload) |
 
 ## 14. Open questions
 
@@ -672,9 +717,11 @@ re-run of item 2 was a cache hit. Observation for tuning: an empty chat yields g
 7. Other LLM providers (local Phi-3.5/Qwen on the user's GPU, Groq, Gemini, OpenRouter) as a
    setting next to Claude: discussed 2026-11-29. Briefs now use Groq (D42, `llm.GroqLLM`); cards
    and topic names stay on Haiku. Moving those too is not decided. `llm.LLM` is the seam.
-8. The worker opens any http(s) link, including localhost and private network addresses. Raised
+8. **Resolved (D44).** The worker opens any http(s) link, including localhost and private network addresses. Raised
    2026-11-30 and set aside by the user, because the real data contains none. Revisit before
-   Phase 5, when links could arrive from a chat.
+   Phase 5, when links could arrive from a chat. Since 2026-12-13 every request the worker
+   sends, redirects included, is refused when its host is on this computer or a private
+   network (`fetchers.refuse_private_addresses`). Known limit: DNS rebinding.
 9. **Resolved (D41).** 23 videos enriched on 2026-11-30 from title only, because YouTube blocked
    captions, need to be re-queued once the block clears. The first block cleared after about 70 hours. On 2026-12-03,
    33 videos worked at the D33 pace and the 34th was blocked again (about 67 minutes in), so pace
@@ -690,3 +737,12 @@ re-run of item 2 was a cache hit. Observation for tuning: an empty chat yields g
     read from Arabic captions, most likely an auto-translated track, so their cards say
     "Arabic-language". The fetcher takes whatever track it gets. Prefer the original language?
     Not decided.
+14. **Going online** (roadmap "Online", raised 2026-12-13; the user will decide after Phase 5).
+    Known hard parts: every table needs an owner (a large schema change, best done early);
+    YouTube refuses captions to cloud servers even faster than to the laptop, and D33 rules out
+    workarounds; per-user AI cost (Haiku cards; Groq's free limits are per key); privacy duties
+    (a privacy policy, deleting a user's data, India's DPDP Act). Facts checked that day: iPhones
+    can't show an installed web page in the share menu (Android can); YouTube's API has not given
+    access to Watch Later since 2016; X charges for its API; claude.ai connectors reach the server
+    from Anthropic's cloud, so it must be public, with OAuth or a fixed header (the free plan
+    allows one custom connector).
