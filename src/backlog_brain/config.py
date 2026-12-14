@@ -10,6 +10,8 @@ from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+# The "Save to Kipple" extension's ID, fixed by the "key" in extension/manifest.json (D47).
+EXTENSION_ID = "nkkmajhickpjfhoooijhfmdfkhfdfcmk"
 
 
 class Settings(BaseSettings):
@@ -64,6 +66,10 @@ class Settings(BaseSettings):
     brief_max_tokens: int = Field(default=4096, ge=256)
     brief_max_items: int = Field(default=25, ge=2)  # a topic's most typical items sent per brief
     brief_min_new: int = Field(default=3, ge=1)  # rewrite a brief once this many items joined
+
+    # --- Phase 6: the "Save to Kipple" Chrome extension (D46, D47) ---
+    # Chrome extensions allowed to save through POST /api/save (a JSON list in .env).
+    extension_ids: list[str] = Field(default_factory=lambda: [EXTENSION_ID])
 
 
 @lru_cache

@@ -1,4 +1,4 @@
-"""`backlog` command-line interface."""
+"""`kipple` command-line interface."""
 
 from __future__ import annotations
 
@@ -52,7 +52,7 @@ _AUTH_HELP = (
 )
 
 app = typer.Typer(
-    help="backlog-brain: a knowledge graph over everything you saved to read/watch later.",
+    help="Kipple: read later, now. Everything you saved to read or watch later, read and sorted.",
     no_args_is_help=True,
 )
 import_app = typer.Typer(
@@ -273,7 +273,7 @@ def worker(
     console.print(
         f"[bold]{report.done} done[/bold], {report.retrying} will retry, "
         f"[red]{report.failed} failed[/red]"
-        + ("   (retry failed ones with: backlog enrich --retry-failed)" if report.failed else "")
+        + ("   (retry failed ones with: kipple enrich --retry-failed)" if report.failed else "")
     )
 
 
@@ -318,7 +318,7 @@ def enrich(
         typer.Option(
             "--redo-blocked",
             help="Queue again the items whose card was made from the title while YouTube was "
-            "blocking us. Then read them in a small batch: backlog worker --once --max-jobs 20",
+            "blocking us. Then read them in a small batch: kipple worker --once --max-jobs 20",
         ),
     ] = False,
 ) -> None:
@@ -333,18 +333,18 @@ def enrich(
             count = enqueue_blocked(session)
         console.print(
             f"{count} item(s) read during a block queued again. "
-            "Read them a few at a time: backlog worker --once --max-jobs 20"
+            "Read them a few at a time: kipple worker --once --max-jobs 20"
         )
         return
     if retry_failed:
         with _session() as session:
             count = jobs.retry_failed(session, jobs.ENRICH)
-        console.print(f"{count} failed job(s) queued again. Process them: backlog worker --once")
+        console.print(f"{count} failed job(s) queued again. Process them: kipple worker --once")
         return
     if all_items:
         with _session() as session:
             count = enqueue_all(session)
-        console.print(f"{count} item(s) queued. Process them: backlog worker --once")
+        console.print(f"{count} item(s) queued. Process them: kipple worker --once")
         return
 
     assert item is not None
@@ -471,13 +471,13 @@ def _print_rebuild(report: clustering.RebuildReport, dry_run: bool) -> None:
     if report.naming_error:
         console.print(
             f"[yellow]Some groups could not be named:[/yellow] {_text(report.naming_error)}\n"
-            "The groups are saved. Run [bold]backlog cluster[/bold] again to name them."
+            "The groups are saved. Run [bold]kipple cluster[/bold] again to name them."
         )
 
 
 def _print_joined(report: clustering.JoinReport) -> None:
     if not report.has_clusters:
-        console.print("There are no groups yet. Run [bold]backlog cluster[/bold] first.")
+        console.print("There are no groups yet. Run [bold]kipple cluster[/bold] first.")
         return
     for j in report.joined:
         console.print(
@@ -486,7 +486,7 @@ def _print_joined(report: clustering.JoinReport) -> None:
         )
     console.print(
         f"[bold]{len(report.joined)} joined[/bold], {len(report.waiting)} not close enough to any "
-        "group (they wait for the next full [bold]backlog cluster[/bold])"
+        "group (they wait for the next full [bold]kipple cluster[/bold])"
     )
 
 
@@ -510,7 +510,7 @@ def clusters(
     with _session() as session:
         result = clustering.list_clusters(session, get_settings().embedding_model)
     if not result.clusters:
-        console.print("There are no groups yet. Run [bold]backlog cluster[/bold] first.")
+        console.print("There are no groups yet. Run [bold]kipple cluster[/bold] first.")
     table = Table(title="Topic groups")
     table.add_column("#", justify="right")
     table.add_column("topic", style="bold")
@@ -546,9 +546,7 @@ def briefs_command(
     ] = False,
     topic: Annotated[
         int | None,
-        typer.Option(
-            "--topic", help="Write this topic's brief now (its id in `backlog clusters`)."
-        ),
+        typer.Option("--topic", help="Write this topic's brief now (its id in `kipple clusters`)."),
     ] = None,
     every: Annotated[
         bool,
@@ -594,7 +592,7 @@ def _print_brief_plan(
     states: list[topic_briefs.TopicState], min_new: int, topic: int | None, every: bool
 ) -> None:
     if not states:
-        console.print("There are no topics yet. Run [bold]backlog cluster[/bold] first.")
+        console.print("There are no topics yet. Run [bold]kipple cluster[/bold] first.")
         return
     table = Table(title="Topic briefs")
     table.add_column("#", justify="right")
@@ -653,7 +651,7 @@ def _print_briefs_summary(report: topic_briefs.BriefsReport) -> None:
         f"[dim]{report.model}, {tokens_in}+{tokens_out} tokens (free plan)[/dim]"
     )
     if not report.results and not report.up_to_date:
-        console.print("There are no topics yet. Run [bold]backlog cluster[/bold] first.")
+        console.print("There are no topics yet. Run [bold]kipple cluster[/bold] first.")
     if report.stopped:
         console.print(f"[red]Stopped:[/red] {_text(report.stopped)}")
         if "API key" in report.stopped:
@@ -664,7 +662,7 @@ def _print_briefs_summary(report: topic_briefs.BriefsReport) -> None:
 
 @app.command("brief")
 def brief_command(
-    topic: Annotated[int, typer.Argument(help="The topic's id, as `backlog clusters` shows it.")],
+    topic: Annotated[int, typer.Argument(help="The topic's id, as `kipple clusters` shows it.")],
 ) -> None:
     """Print a topic's latest brief as markdown."""
     with _session() as session:
@@ -672,9 +670,9 @@ def brief_command(
         exists = found is not None or session.get(Cluster, topic) is not None
     if found is None:
         console.print(
-            f"Topic #{topic} has no brief yet. Run [bold]backlog briefs[/bold] to write it."
+            f"Topic #{topic} has no brief yet. Run [bold]kipple briefs[/bold] to write it."
             if exists
-            else f"There is no topic #{topic}. [bold]backlog clusters[/bold] lists them."
+            else f"There is no topic #{topic}. [bold]kipple clusters[/bold] lists them."
         )
         raise typer.Exit(1)
     content, versions = found
@@ -689,7 +687,7 @@ def serve(
     port: Annotated[int | None, typer.Option(help="Defaults to API_PORT from .env")] = None,
     reload: Annotated[bool, typer.Option(help="Auto-reload on code changes (dev)")] = False,
 ) -> None:
-    """Run Curio's local page and the HTTP API (POST /capture; docs at /docs)."""
+    """Run Kipple's local page and the HTTP API (POST /capture; docs at /docs)."""
     import uvicorn
 
     settings = get_settings()
@@ -724,7 +722,7 @@ def mcp_command(
         str, typer.Option(help="What --check searches for")
     ] = "running language models on a laptop",
 ) -> None:
-    """Curio's MCP server for Claude Code. Claude Code starts it by itself (see docs/SPEC.md)."""
+    """Kipple's MCP server for Claude Code. Claude Code starts it by itself (see docs/SPEC.md)."""
     from backlog_brain import mcp_server
 
     settings = get_settings()

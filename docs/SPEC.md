@@ -1,4 +1,7 @@
-# backlog-brain: specification
+# Kipple: specification
+
+Kipple ("Read later, now.") was called Curio until 2026-12-14 (D51). The code and database keep
+the working name backlog-brain (`backlog_brain`, database `backlog`).
 
 Status: **Phase 1 complete** (Claude *projects* import deferred, D21). **Phase 2 (enrichment)
 complete and verified on real data**: the user's 4 Claude chats were enriched with
@@ -6,8 +9,10 @@ claude-haiku-5-5 for about ₹0.15 in total (§12). **Phase 3 (topic clustering)
 local web page shows the library (D39, redesigned D40). **Phase 4 (topic briefs) complete**:
 written by Groq's free gpt-oss-120b (D42, D43) and shown on each topic's page. **Phase 5 (MCP
 server) complete**: Claude Code can search the library, read briefs, mark items and save links
-or notes (D44, D45). "Going online" is proposed, not decided (§14 #14).
-Last updated 2026-12-13.
+or notes (D44, D45). **Phase 6 (the librarian) started**: the "Save to Kipple" Chrome extension
+is built (D46, D47); merging saves of the same thing is decided (D48, D49), not built. Licence:
+AGPL-3.0 (D50). "Going online" is proposed, not decided (§14 #14).
+Last updated 2026-12-14.
 
 This document captures the plan. Everything marked **(user)** came from the original brief or a
 direct answer. Everything marked **(default)** is a choice made while implementing that the user
@@ -40,7 +45,7 @@ weekly "what I learned" notes. The Phase 1 schema is designed for that future **
 | Concern | Choice |
 |---|---|
 | Language / tooling | Python 3.12, uv, ruff, pytest |
-| CLI / API | Typer CLI (`backlog`), FastAPI |
+| CLI / API | Typer CLI (`kipple`), FastAPI |
 | Database | Postgres 16 + pgvector via docker-compose (local now, cloud later). All config in `.env` |
 | ORM / migrations | SQLAlchemy 2 + Alembic |
 | Background jobs | Postgres `jobs` table claimed with `SELECT … FOR UPDATE SKIP LOCKED`. No Redis |
@@ -162,7 +167,7 @@ new key.
   cluster). `entity_id` is UNIQUE: an entity is in at most one cluster.
 - **briefs** (extended in migration 0004): id, cluster_id → clusters (NULL, ON DELETE SET NULL so
   briefs survive re-clustering), cluster_label (the topic's name when written), model, content
-  (markdown, what `backlog brief` prints), body (jsonb: overview, key_ideas, agreements,
+  (markdown, what `kipple brief` prints), body (jsonb: overview, key_ideas, agreements,
   disagreements, read_in_full, skip, with item ids), entity_ids (the members it was written from),
   request_key (its `llm_cache` key: the same key again means nothing changed), prompt_version,
   input_tokens, output_tokens, created_at. A rewrite adds a row, so a topic's rows are its version
@@ -196,10 +201,10 @@ Event types defined so far:
 | `enriched` | Haiku's card was stored | model, prompt_version, cache_hit, input_tokens, output_tokens, content_truncated, est_minutes_from, tags |
 | `embedded` | the entity's embedding was created, updated or found unchanged | model, dim, state, chars |
 | `enrich_failed` | an enrich job failed (it may be retried) | job_id, attempt, error, will_retry |
-| `clusters_rebuilt` | `backlog cluster` saved a full rebuild (Phase 3) | method, embedding_model, clusters, ungrouped (entity ids), kept, removed, naming (calls, tokens, error) |
-| `cluster_joined` | `backlog cluster --incremental` placed a new entity | cluster_id, similarity, needed |
+| `clusters_rebuilt` | `kipple cluster` saved a full rebuild (Phase 3) | method, embedding_model, clusters, ungrouped (entity ids), kept, removed, naming (calls, tokens, error) |
+| `cluster_joined` | `kipple cluster --incremental` placed a new entity | cluster_id, similarity, needed |
 | `status_changed` | an item's status changed, e.g. "Mark as done" on the web page (D39) or `mark_status` from Claude Code (D45) | from, to, note (the user's words, MCP only, when given) |
-| `brief_generated` | `backlog briefs` saved a topic brief (Phase 4) | brief_id, cluster_id, label, reason (new, grew, asked), model, prompt_version, items, shown, cache_hit, input_tokens, output_tokens, dropped (points left out because they cited no listed item) |
+| `brief_generated` | `kipple briefs` saved a topic brief (Phase 4) | brief_id, cluster_id, label, reason (new, grew, asked), model, prompt_version, items, shown, cache_hit, input_tokens, output_tokens, dropped (points left out because they cited no listed item) |
 | `entity_merged` | Phase 6+ | to be defined with its phase |
 
 Source-specific metadata lives in the `captured` payload rather than a new `items` column
@@ -243,13 +248,13 @@ RETURNING jobs.*;
 jobs a dead worker left `running` for over 15 minutes; `retry_failed()` re-queues the newest
 failed job per dedupe key with a fresh attempt budget.
 
-Worker outcomes (Phase 2, `backlog worker`):
+Worker outcomes (Phase 2, `kipple worker`):
 
 | Outcome | Examples | What happens to the job |
 |---|---|---|
 | success | | `done` |
 | temporary error | rate limit, overload, 5xx, network | re-queued with backoff |
-| permanent error | refusal, bad request, unknown model, answer cut off, item deleted | `failed` now; `backlog enrich --retry-failed` re-queues |
+| permanent error | refusal, bad request, unknown model, answer cut off, item deleted | `failed` now; `kipple enrich --retry-failed` re-queues |
 | bad or missing credentials | no API key, 401, 403 | released untouched and the worker **stops**, so a bad key can't fail the whole queue |
 | the site blocks us (D33) | YouTube `IpBlocked` / `RequestBlocked` / HTTP 429 | released untouched and the worker **stops**; the item keeps waiting and no card is made |
 | Ctrl+C mid-job | | released untouched |
@@ -347,7 +352,33 @@ Site rules:
 - **(default, D39)** Requests must name a local host (`127.0.0.1`, `localhost` or `API_HOST`);
   anything else gets **400**, which stops DNS rebinding. A browser write sent from another website
   (an `Origin` that isn't this server) gets **403**. Scripts and curl send no `Origin` and are not
-  affected.
+  affected. The one exception is the "Save to Kipple" extension (D47): its origin
+  (`chrome-extension://` plus an ID in `EXTENSION_IDS`) may write to `POST /api/save` and nothing
+  else.
+
+### Saves from the Chrome extension (Phase 6, D46, D47)
+
+`POST /api/save`
+
+```json
+{"url": "...", "title": "the tab's title", "note": "optional", "saved_at": "2026-12-14T09:00:00Z",
+ "chat": {"uuid": "...", "chat_messages": []}, "page_text": "optional"}
+```
+
+- Kipple decides the kind from the canonical link (`extension.classify`): a YouTube video is
+  `youtube`, an X post `x`, a claude.ai chat `claude`, any other page `chrome`. So the same video
+  from the extension and from Watch Later is one item. Tab titles lose what the site adds ("(3)
+  ... - YouTube", "... / X", "... - Claude").
+- `chat` (claude.ai only): the conversation as claude.ai's page loads it, trimmed by the extension
+  to what the Claude importer reads. It goes through `importers.claude.conversation_to_record`, so
+  the item matches one from a data export, and it is saved with `refresh_from_source` (D19): a
+  newer copy replaces an older one, whichever way it arrives. When the chat couldn't be loaded,
+  `page_text` (the text on screen) is kept instead and `meta.read_from` says `screen`.
+- `saved_at` is when the button was pressed (a save may have waited offline); a time in the
+  future becomes now. `note` is the user's own words (`why_saved`). Events have actor `extension`
+  and `meta.via` = `extension`.
+- **201** new, **200** already saved; the answer is `{"item_id", "created", "source", "title",
+  "status", "read_from"}`. **422** for anything that isn't a web link, or unknown fields.
 
 ### Local web page (D39)
 
@@ -384,27 +415,27 @@ Imported items get `enrich` jobs at priority 0.
 
 | Command | Input | Mapping |
 |---|---|---|
-| `backlog import claude PATH` | Claude data export: `conversations.json`, or the `conversations-000.zip` it arrives in (the export is a manifest plus per-category zips downloaded in a logged-in browser) | One item per conversation, **including empty ones** (D18). url=`https://claude.ai/chat/{uuid}`. raw_content = **conversation only** (D19): user/assistant text; consecutive tool calls collapsed to `[Claude used: Bash x2, Read x1]`; thinking, tool inputs/outputs and system-injected blocks dropped; images and attachments become `[image]` / `[attached: name]` markers. Only the current branch is rendered (`current_leaf_message_uuid`, else the newest leaf). title = name, else an 80-char snippet of the first user message, else `Untitled chat (date)`. saved_at = created_at; updated_at drives refresh (D20). meta: conversation_uuid, messages, branches, tools. Older exports (no blocks, no parent pointers) are supported. Projects: deferred (D21) |
-| `backlog import chrome PATH [--folder F]` | Chrome "Export bookmarks" HTML (Netscape format) | url=HREF, title=link text, saved_at=ADD_DATE, meta.folder="Bookmarks bar/AI/Papers". `--folder` matches a contiguous run of folder names, case-insensitive (`Read later` or `Bookmarks bar/Read later`); subfolders included. `javascript:`, `chrome://`, `file:` entries are skipped |
-| `backlog import youtube PATH…` | Google Takeout playlist CSV, both layouts: legacy (playlist metadata block, then `Video Id,Time Added`) and current (`Video ID,Playlist Video Creation Timestamp`) | url=`https://www.youtube.com/watch?v=ID`, saved_at=time added, meta.playlist from the metadata block or file name (`Watch later-videos.csv` → "Watch later"). Titles arrive with Phase 2 enrichment |
-| `backlog import urls PATH [--source S]` | `.txt` (first URL on each line; `#` comments) or `.csv` (URL column detected by header: url/link/href/tweet url…, else the first URL-looking cell; optional title, text→raw_content, note→why_saved, saved_at/bookmarked_at/date_added columns) | default source `manual`; use `--source x` for X bookmark exports until a real X importer exists |
+| `kipple import claude PATH` | Claude data export: `conversations.json`, or the `conversations-000.zip` it arrives in (the export is a manifest plus per-category zips downloaded in a logged-in browser) | One item per conversation, **including empty ones** (D18). url=`https://claude.ai/chat/{uuid}`. raw_content = **conversation only** (D19): user/assistant text; consecutive tool calls collapsed to `[Claude used: Bash x2, Read x1]`; thinking, tool inputs/outputs and system-injected blocks dropped; images and attachments become `[image]` / `[attached: name]` markers. Only the current branch is rendered (`current_leaf_message_uuid`, else the newest leaf). title = name, else an 80-char snippet of the first user message, else `Untitled chat (date)`. saved_at = created_at; updated_at drives refresh (D20). meta: conversation_uuid, messages, branches, tools. Older exports (no blocks, no parent pointers) are supported. Projects: deferred (D21) |
+| `kipple import chrome PATH [--folder F]` | Chrome "Export bookmarks" HTML (Netscape format) | url=HREF, title=link text, saved_at=ADD_DATE, meta.folder="Bookmarks bar/AI/Papers". `--folder` matches a contiguous run of folder names, case-insensitive (`Read later` or `Bookmarks bar/Read later`); subfolders included. `javascript:`, `chrome://`, `file:` entries are skipped |
+| `kipple import youtube PATH…` | Google Takeout playlist CSV, both layouts: legacy (playlist metadata block, then `Video Id,Time Added`) and current (`Video ID,Playlist Video Creation Timestamp`) | url=`https://www.youtube.com/watch?v=ID`, saved_at=time added, meta.playlist from the metadata block or file name (`Watch later-videos.csv` → "Watch later"). Titles arrive with Phase 2 enrichment |
+| `kipple import urls PATH [--source S]` | `.txt` (first URL on each line; `#` comments) or `.csv` (URL column detected by header: url/link/href/tweet url…, else the first URL-looking cell; optional title, text→raw_content, note→why_saved, saved_at/bookmarked_at/date_added columns) | default source `manual`; use `--source x` for X bookmark exports until a real X importer exists |
 
 Chrome **Reading List** is not part of the bookmarks HTML export and needs its own importer later.
 
 ## 8. CLI
 
 ```
-backlog import {claude|chrome|youtube|urls} …
-backlog stats                  # counts by source × status, entities, jobs, enriched, embeddings
-backlog serve                  # the local page + API on API_HOST:API_PORT (http://127.0.0.1:8000)
-backlog worker [--once] [--max-jobs N]   # process enrich jobs (Phase 2)
-backlog enrich --item ID       # enrich one item now and print its card (prompt tuning, D27)
-backlog enrich --all           # queue every item again (e.g. after editing prompts/, D27)
-backlog enrich --retry-failed  # queue failed enrich jobs again (user)
-backlog enrich --redo-blocked  # queue again cards made from the title during a block (D41)
-backlog cluster [--dry-run] [--min-size N] [--selection eom|leaf] [--umap-dims N]   # full rebuild
-backlog cluster --incremental  # only place new entities into existing groups (free, no Claude)
-backlog clusters [--items]     # list groups, largest first
+kipple import {claude|chrome|youtube|urls} …
+kipple stats                  # counts by source × status, entities, jobs, enriched, embeddings
+kipple serve                  # the local page + API on API_HOST:API_PORT (http://127.0.0.1:8000)
+kipple worker [--once] [--max-jobs N]   # process enrich jobs (Phase 2)
+kipple enrich --item ID       # enrich one item now and print its card (prompt tuning, D27)
+kipple enrich --all           # queue every item again (e.g. after editing prompts/, D27)
+kipple enrich --retry-failed  # queue failed enrich jobs again (user)
+kipple enrich --redo-blocked  # queue again cards made from the title during a block (D41)
+kipple cluster [--dry-run] [--min-size N] [--selection eom|leaf] [--umap-dims N]   # full rebuild
+kipple cluster --incremental  # only place new entities into existing groups (free, no Claude)
+kipple clusters [--items]     # list groups, largest first
 ```
 
 ## 9. Configuration
@@ -422,6 +453,7 @@ place (`backlog_brain.config.Settings`). Phase 1 keys: `POSTGRES_USER`, `POSTGRE
 `CLUSTER_SELECTION` (leaf), `CLUSTER_UMAP_DIMS` (0 = off), `CLUSTER_UMAP_NEIGHBORS` (5),
 `CLUSTER_SEED` (42). Phase 4 keys: `GROQ_API_KEY`, `BRIEF_MODEL` (openai/gpt-oss-120b),
 `BRIEF_EFFORT` (medium), `BRIEF_MAX_TOKENS` (4096), `BRIEF_MAX_ITEMS` (25), `BRIEF_MIN_NEW` (3).
+Phase 6 keys: `EXTENSION_IDS` (a JSON list; default: the ID pinned by `extension/manifest.json`).
 
 ## 10. Testing
 
@@ -433,6 +465,10 @@ place (`backlog_brain.config.Settings`). Phase 1 keys: `POSTGRES_USER`, `POSTGRE
 - A schema test asserts `models.py` matches the migrated database (no drift).
 - No network and no LLM calls in tests. Phase 2 tests use fakes (`tests/fakes.py`): a fake web via
   `httpx2.MockTransport`, a fake transcript source, a fake LLM and a fake embedder.
+- The extension's JavaScript is tested with Node's built-in runner (`tests/js/`, run by
+  `tests/test_extension_js.py`, skipped without Node), with stand-ins for Chrome's storage, fetch
+  and the claude.ai page. A live check in a real Chrome (loading the extension through Chrome's
+  debugging pipe, saving to a Kipple on the test database) is manual, not part of pytest.
 
 ## 11. Phase 1 scope and done criteria (user)
 
@@ -441,13 +477,13 @@ place (`backlog_brain.config.Settings`). Phase 1 keys: `POSTGRES_USER`, `POSTGRE
 3. `POST /capture`: idempotent, < 100 ms, enqueues an enrich job.
 4. CLI importers: Claude export (after sample inspection), Chrome bookmarks HTML (optional
    folder), Google Takeout YouTube playlist CSV, generic `.txt`/`.csv` of URLs.
-5. `backlog stats`.
+5. `kipple stats`.
 
 **Done =** `docker compose up`, migrations run, importers work on sample files, tests pass.
 
 Status (2026-11-23): **complete.** 253 tests pass. `POST /capture` measures 12 ms median and
 14 ms p95 in-process. Every importer was run end to end against a scratch database (synthetic
-fixtures, re-run for idempotency), and `backlog serve` answered real HTTP calls as specified.
+fixtures, re-run for idempotency), and `kipple serve` answered real HTTP calls as specified.
 The user's real Claude export imported cleanly (4 chats; a second run was a no-op). Real
 Chrome/YouTube exports have not been imported yet.
 Sample data **(user)**: synthetic Chrome/YouTube fixtures now; real exports go in `samples/`
@@ -463,18 +499,18 @@ Sample data **(user)**: synthetic Chrome/YouTube fixtures now; real exports go i
 | 4 | Synthesized briefs per cluster; Groq gpt-oss-120b, free (user, D42; scoped below) | complete; all 9 topics briefed 2026-12-12/13 (D43) |
 | 5 | MCP server (official SDK v2), stdio for Claude Code (user, D44; scoped below) | complete 2026-12-13; connected to Claude Code and checked on real data (D45) |
 | UI | Local web page: topics, lists, word search, mark as done, save a link (user, D39) | complete 2026-12-07; redesigned 2026-12-08 (D40) |
-| 6+ | **Librarian (proposed):** entity merging/dedupe, stale-item follow-ups, weekly "what I learned" notes, more importers (X API, Chrome Reading List) | proposed, not confirmed |
-| Online | **Curio for other people (user idea, 2026-12-13):** hosted, Google login, the page fitted to phones and installable, saving with no effort (a Chrome extension, the phone's share menu, "save this chat" from claude.ai as a connector), pricing. See §14 #14 | proposed; decide after Phase 5 |
+| 6 | **Librarian (user, D46):** merge saves only when the link is the same; a "Save to Kipple" Chrome extension for every site, claude.ai chats included. Still proposed: stale-item follow-ups, weekly "what I learned" notes (§14 #15) | chosen 2026-12-14; the extension is built (D47) and checked in a real Chrome; the rest is open |
+| Online | **Kipple for other people (user idea, 2026-12-13):** hosted, Google login, the page fitted to phones and installable, saving with no effort (a Chrome extension, the phone's share menu, "save this chat" from claude.ai as a connector), pricing. See §14 #14 | proposed; decide after Phase 5 |
 
 ### Phases 3–5 as scoped by the user (2026-11-29)
 
 **Phase 3: topic clustering.**
-- `backlog cluster` does a full rebuild: UMAP (to ~10 dims), then HDBSCAN over entity embeddings.
+- `kipple cluster` does a full rebuild: UMAP (to ~10 dims), then HDBSCAN over entity embeddings.
 - Haiku names each cluster (a short label plus a one-line description) from its top members.
 - Incremental mode: a new entity joins the nearest cluster centroid if it is within a threshold;
   otherwise it stays "unclustered" until the next full rebuild.
 - Cluster IDs stay stable across rebuilds where membership mostly overlaps (Jaccard match).
-- `backlog clusters` lists clusters with counts, sorted by size.
+- `kipple clusters` lists clusters with counts, sorted by size.
 - Tune `min_cluster_size` to the user's data and report the choice and the reasoning. This needs
   a real corpus, so import Chrome/YouTube first.
 
@@ -531,7 +567,7 @@ steadiness runs):
   enough.
 - Every claim links back to source items by id/url.
 - Regenerate only when a cluster gains ≥3 new members, or on demand.
-- Briefs are stored with version history; `backlog brief <cluster>` prints one as markdown.
+- Briefs are stored with version history; `kipple brief <cluster>` prints one as markdown.
 
 How it works (`backlog_brain.briefs`, D43):
 1. **Plan**: every topic with no brief, or with at least `BRIEF_MIN_NEW` (3) members that are not
@@ -558,7 +594,7 @@ How it works (`backlog_brain.briefs`, D43):
 On the page, a topic's cards are numbered by their place in the topic (`rank`), the same in every
 tab, so a brief's "03" is always card 03: it scrolls to the card, or opens the item when the card
 is not on screen. The page shows the newest brief, its date, and how many items joined since. It
-never calls Groq itself; without a brief it shows the `backlog briefs` command.
+never calls Groq itself; without a brief it shows the `kipple briefs` command.
 
 First run (2026-12-12): 9 briefs in about 4 minutes with short waits between topics; about
 19,400 tokens in and 19,600 out (the model's reasoning counts as output), free.
@@ -569,16 +605,16 @@ the renamed FastMCP) (D44).
   pgvector similarity + Postgres full-text), `list_clusters()`, `get_brief(cluster)`,
   `get_item(id)`, `mark_status(id, status, note?)`.
 - Runs over stdio, started by Claude Code (the user's only client; no Claude Desktop). Streamable
-  HTTP is there for local testing only (127.0.0.1). Using Curio from claude.ai as a custom
+  HTTP is there for local testing only (127.0.0.1). Using Kipple from claude.ai as a custom
   connector needs it online behind a login, so that waits for the "going online" phase (D44, §14).
 - `add_to_backlog` called from a chat with no URL stores the note as a `manual` item, so
   `items.url` may be NULL for manual notes (D44).
 - Deliverables include the Claude Code config snippet and a short check command.
 
 How it works (`backlog_brain.mcp_server`, `backlog_brain.search`; D45):
-- **Running.** Claude Code starts `uv run backlog mcp` itself (stdio) and keeps it for the
+- **Running.** Claude Code starts `uv run kipple mcp` itself (stdio) and keeps it for the
   session; Docker must be running. stdout belongs to the protocol, so nothing else prints to it.
-  `backlog mcp --http` serves on 127.0.0.1:8765 for testing; `backlog mcp --check` lists the
+  `kipple mcp --http` serves on 127.0.0.1:8765 for testing; `kipple mcp --check` lists the
   tools, shows the topics and runs one search in-process, then exits.
 - **Tools** are thin layers over existing code: `search_backlog` → `search.search()`,
   `list_clusters` → `library.overview()` plus brief dates, `get_brief` → `library.topic_brief()`
@@ -591,7 +627,7 @@ How it works (`backlog_brain.mcp_server`, `backlog_brain.search`; D45):
 - **Notes without a link.** `add_to_backlog` without a url needs a title and `content` (what to
   keep, e.g. what the chat covered); `note` is only the user's own words. The note is a manual
   item with no URL; the worker skips fetching and cards it from its text. `content` with a url
-  is refused (Curio reads the page itself).
+  is refused (Kipple reads the page itself).
 - **Search.** Two lists of up to 50: by meaning (cosine similarity to the query's embedding, BGE
   query prefix, at least 0.62) and by words (`websearch_to_tsquery` over title, summary, tags
   and the user's note, English stemming). Merged by reciprocal rank fusion (k = 60), then one
@@ -601,27 +637,27 @@ How it works (`backlog_brain.mcp_server`, `backlog_brain.search`; D45):
 - **Speed (measured 2026-12-13).** Ready about 10 s after Claude Code starts it. The first
   search then loads the model libraries (about 40 s on this laptop); later searches take about
   0.3 s. Anthropic's SDK is now imported only when Claude is called, which cut startup by 15 s
-  and speeds up every `backlog` command.
+  and speeds up every `kipple` command.
 - **Connecting** (once, from the repo folder; local scope keeps personal paths out of git):
 
   ```powershell
-  claude mcp add curio --scope local `
+  claude mcp add kipple --scope local `
     -e "UV_PROJECT_ENVIRONMENT=$env:LOCALAPPDATA\venvs\backlog-brain" -e PYTHONIOENCODING=utf-8 `
-    -- "<path to uv.exe>" run --directory "<path to this repo>" backlog mcp
-  claude mcp get curio      # Status: Connected
+    -- "<path to uv.exe>" run --directory "<path to this repo>" kipple mcp
+  claude mcp get kipple      # Status: Connected
   ```
 
 ### Phase 2: the enrichment worker (user)
 
 Scope as given by the user:
-- `backlog worker` processes jobs from the queue with retries and backoff.
+- `kipple worker` processes jobs from the queue with retries and backoff.
 - Content fetchers by source: articles via trafilatura; YouTube via youtube-transcript-api, plus
   title/channel from oEmbed; X posts via fxtwitter, then oEmbed, degrading gracefully to URL +
   title if blocked; Claude chats from the imported text.
 - Haiku generates a 3-line summary, 3–6 topic tags, est_minutes and a guessed why_saved, as
   structured output, cached by content hash so re-runs don't re-bill.
 - Embed summary + title + first ~2k characters of content into `embeddings`.
-- Log events for every step. Add `backlog enrich --retry-failed`.
+- Log events for every step. Add `kipple enrich --retry-failed`.
 - The prompt templates live in `prompts/` so the user can tune them.
 
 Pipeline per item (`backlog_brain.enrich.enrich_item`), each step its own short transaction and
@@ -646,8 +682,8 @@ Live checks done without an API key (2026-11-29): the article fetcher (Wikipedia
 (oEmbed + transcript, length from captions) and X (fxtwitter) all worked against public pages,
 and the bge-small model loaded and produced normalized 384-d vectors. 301 tests pass.
 
-First real run (2026-11-29, user's API key): `backlog enrich --item 2` produced a sensible card
-(2,796 + 214 tokens), and `backlog worker --once` enriched the remaining chats with 0 failures. A
+First real run (2026-11-29, user's API key): `kipple enrich --item 2` produced a sensible card
+(2,796 + 214 tokens), and `kipple worker --once` enriched the remaining chats with 0 failures. A
 re-run of item 2 was a cache hit. Observation for tuning: an empty chat yields generic tags
 ("ai-chat, unknown-topic"). Skipping items with neither content nor title is an open question
 (§14).
@@ -678,11 +714,11 @@ re-run of item 2 was a cache hit. Observation for tuning: an empty chat yields g
 | D20 | A newer Claude export replaces title/raw_content, logs `source_updated`, re-queues enrichment; older exports never overwrite | user |
 | D21 | Claude projects import skipped for now | user |
 | D22 | Claude: render only the current branch (`current_leaf_message_uuid`, else newest leaf); untitled chats get an 80-char first-message snippet, else `Untitled chat (date)`; saved_at = created_at; `.zip` input accepted | default |
-| D23 | Git repo on GitHub named **curio** (public; supersedes D5). Only the repo is named that: the code keeps `backlog_brain` / the `backlog` command. Commits use the user's normal git identity, with no AI co-author trailer | user |
+| D23 | Git repo on GitHub named **curio** (public; supersedes D5). Only the repo was named that: the code kept `backlog_brain` / the `backlog` command. Commits use the user's normal git identity, with no AI co-author trailer. Name and command changed by D51 | user |
 | D24 | Phase 2 = the enrichment worker exactly as specified in §12 | user |
 | D25 | Claude's "why saved" guess goes in a separate `why_saved_guess` column; `why_saved` stays the user's own note | user |
 | D26 | Video length (est_minutes) from the transcript's last caption, else `lengthSeconds` on the public watch page (oEmbed has no duration); it overrides Haiku's estimate | user |
-| D27 | `backlog enrich --item ID` (run one now, print the card) and `--all` (re-queue everything), alongside `--retry-failed` | user |
+| D27 | `kipple enrich --item ID` (run one now, print the card) and `--all` (re-queue everything), alongside `--retry-failed` | user |
 | D28 | Effort `low`, max_tokens 4096, content cut at 300k characters (stays under Haiku 5.5's 100k-token price step) and marked as cut; all configurable | default |
 | D29 | Fetching: generic user agent with no personal details, 20 s timeout, 5 MB cap; fetched text fills `raw_content` only when empty; YouTube transcript prefers English, else the first one offered; PDFs not yet supported; page text under 50 characters doesn't count; authors over 80 characters are discarded | default |
 | D30 | One `enrich` job runs fetch → card → embed; the worker stops (instead of failing jobs) on bad credentials; stale running jobs re-queued after 15 min | default |
@@ -693,14 +729,20 @@ re-run of item 2 was a cache hit. Observation for tuning: an empty chat yields g
 | D36 | Incremental join threshold: a new entity must be at least as close to the centroid as the cluster's outermost 10% of members. Leave-one-out on real data: 0 of 40 went to a wrong group and 1 of 16 ungrouped items was pulled in. Joining runs only on `--incremental`, not in the worker | default |
 | D37 | Clustering settings: HDBSCAN `leaf`, no UMAP (chosen over `eom` and over UMAP + `leaf` from the measured previews). Min size 3 on 56 items (2026-12-01: 4 groups, 16 ungrouped), changed to **4** on 86 items (2026-12-03: 6 groups, 33 ungrouped; all 4 old ids kept, 5 naming calls). Kept at **4** on 148 items (2026-12-12: 9 groups, 83 ungrouped; 5 old ids kept, 4 new, the 16-item mindset group split into three; 8 naming calls) | user |
 | D38 | Jev (TypeSafe's decision model) looked at and not used: it picks from given choices, so it can't find or name groups. Possible later use: placing items into existing groups, if D36's free method turns out poor | user asked; default |
-| D39 | Local web page at http://127.0.0.1:8000, served by `backlog serve`: plain HTML/CSS/JS, nothing new to install. Home (topics, loose and waiting piles), topic and filtered lists, word search, "Mark as done" (status `consumed`; undo restores the previous status; `status_changed` event), "Save a link" via `/capture`. Left out: a button that starts the next YouTube batch (stays a command, D33), topic briefs (Phase 4), search by meaning. Claude chats are shown, since the page is local. Mockup approved 2026-12-05, plan approved 2026-12-07 | user (scope), default (host and origin checks, CSP) |
+| D39 | Local web page at http://127.0.0.1:8000, served by `kipple serve`: plain HTML/CSS/JS, nothing new to install. Home (topics, loose and waiting piles), topic and filtered lists, word search, "Mark as done" (status `consumed`; undo restores the previous status; `status_changed` event), "Save a link" via `/capture`. Left out: a button that starts the next YouTube batch (stays a command, D33), topic briefs (Phase 4), search by meaning. Claude chats are shown, since the page is local. Mockup approved 2026-12-05, plan approved 2026-12-07 | user (scope), default (host and origin checks, CSP) |
 | D40 | Page redesigned to the user's own mockup (final version, 2026-12-08): dark page with one lime accent; "the shelf" on the home page draws one spine per saved thing (in a topic, not in a topic, waiting); a bright tile per topic (the colour follows the topic id, so it never changes; topics are numbered 01, 02 ... by size); topic pages with one progress brick per item, All / To do / Done tabs, numbered tick boxes (with Undo) and an empty box where the Phase 4 brief will go. The home page's source and status filters narrow the topic tiles in place; list pages open on All. The "Read the next 20" button is left out (user's choice): the waiting panel shows the worker command, with a Copy button, only when something is queued. Fonts (Bricolage Grotesque, JetBrains Mono) bundled locally under the SIL OFL | user (design; no button), default (local fonts, colours by id, tabs open on All) |
-| D41 | Videos Curio could not read. (a) Cards made from the title while YouTube was blocking us (23 on 2026-11-30) are re-read: `backlog enrich --redo-blocked` queues items that have no text and a recorded block error (`IpBlocked`, `RequestBlocked`), then `backlog worker --once --max-jobs 20` reads them in a small batch. On 2026-12-11 a batch of 20 went through, and a second batch the same day was refused at the first video: one batch of up to 20 a day. (b) Videos with captions turned off or that are gone (13) are not transcribed (no Gemini, no local speech-to-text): the page shows them as a plain card (title, channel, length, Open) with no summary guessed from the title; the guess stays in the database. A summary from title + description would also be acceptable; not built. Videos only: title-only bookmarks keep their card | user (2026-12-11) |
+| D41 | Videos Kipple could not read. (a) Cards made from the title while YouTube was blocking us (23 on 2026-11-30) are re-read: `kipple enrich --redo-blocked` queues items that have no text and a recorded block error (`IpBlocked`, `RequestBlocked`), then `kipple worker --once --max-jobs 20` reads them in a small batch. On 2026-12-11 a batch of 20 went through, and a second batch the same day was refused at the first video: one batch of up to 20 a day. (b) Videos with captions turned off or that are gone (13) are not transcribed (no Gemini, no local speech-to-text): the page shows them as a plain card (title, channel, length, Open) with no summary guessed from the title; the guess stays in the database. A summary from title + description would also be acceptable; not built. Videos only: title-only bookmarks keep their card | user (2026-12-11) |
 | D32 | No Sonnet (overrides the brief's "claude-sonnet-5-5 for cluster briefs"). Phase 4 uses Haiku, Gemini free, Groq free or local Phi-3.5, decided when Phase 4 starts | user |
 | D42 | Phase 4 briefs use **Groq's free plan with `openai/gpt-oss-120b`** (chosen 2026-12-12 over Haiku). Checked that day: free plan 30 requests/min, 1,000/day, 8,000 tokens/min, 200,000/day; strict JSON-schema output supported; Groq keeps no inputs/outputs by default (logs up to 30 days only for troubleshooting or abuse; Zero Data Retention can be switched on). The Llama models were shut down on 2026-08-16. The key lives in a gitignored file (`*.key.txt`) | user (model), default (details) |
-| D43 | Phase 4 as built (plan approved 2026-12-12): briefs are written from the cards only (title, summary, tags), never full text, to fit the free plan; at most the 25 most typical members are sent; `backlog briefs` is run by hand (not by the worker, never from the page); `--topic N` and `--all` rewrite on demand, skipping requests that did not change; a topic page numbers its cards by their place in the topic so a brief's numbers match; on a rate limit it waits as Groq says, and stops at a daily limit or a bad key, with no paid fallback. Prompt wording after reading the first briefs: at most 5 "skip" items, only real disagreements, numbers never written inside sentences. The key moved into `.env` as `GROQ_API_KEY` | user (plan), default (details) |
-| D44 | Phase 5 as decided by the user (2026-12-13). Claude Code is the only client (no Claude Desktop): the server runs over stdio on the laptop and Claude Code starts and stops it, so no terminal is needed (Docker must be running). The claude.ai connector waits for the "going online" phase, because claude.ai connects from Anthropic's cloud and Curio would have to be public behind a login. Built with the official `mcp` SDK v2 (`MCPServer`, the renamed FastMCP), not the separate `fastmcp` package, which adds login helpers we may want when going online. Saved Claude chats may come up in search results. `add_to_backlog` can save a note without a link (`items.url` NULL for manual notes). The worker refuses links that point at the user's own computer or private network (§14 #8) | user |
+| D43 | Phase 4 as built (plan approved 2026-12-12): briefs are written from the cards only (title, summary, tags), never full text, to fit the free plan; at most the 25 most typical members are sent; `kipple briefs` is run by hand (not by the worker, never from the page); `--topic N` and `--all` rewrite on demand, skipping requests that did not change; a topic page numbers its cards by their place in the topic so a brief's numbers match; on a rate limit it waits as Groq says, and stops at a daily limit or a bad key, with no paid fallback. Prompt wording after reading the first briefs: at most 5 "skip" items, only real disagreements, numbers never written inside sentences. The key moved into `.env` as `GROQ_API_KEY` | user (plan), default (details) |
+| D44 | Phase 5 as decided by the user (2026-12-13). Claude Code is the only client (no Claude Desktop): the server runs over stdio on the laptop and Claude Code starts and stops it, so no terminal is needed (Docker must be running). The claude.ai connector waits for the "going online" phase, because claude.ai connects from Anthropic's cloud and Kipple would have to be public behind a login. Built with the official `mcp` SDK v2 (`MCPServer`, the renamed FastMCP), not the separate `fastmcp` package, which adds login helpers we may want when going online. Saved Claude chats may come up in search results. `add_to_backlog` can save a note without a link (`items.url` NULL for manual notes). The worker refuses links that point at the user's own computer or private network (§14 #8) | user |
 | D45 | Phase 5 as built (2026-12-13). Search merges two lists (meaning and words) by reciprocal rank fusion (k = 60, 50 candidates each, one item per entity, BGE query prefix); the meaning cutoff is 0.62, measured on the real library (queries about nothing saved peak at 0.60–0.61). `get_item` returns 8,000 characters per call. `mark_status` takes `to_do` / `done` / `archived`; its note is kept in the event only. A note without a link is a re-save when its title and text match an earlier note. The server reads the embedding model from the local cache only and falls back to word search. Anthropic's SDK is imported only when Claude is called (startup 25 s → 10 s). Claude Code is connected at local scope, so personal paths stay out of git. The model is **not** preloaded when the server starts (user, 2026-12-13): the first search after Claude Code starts waits about 40 s, later ones about 0.3 s | default; user (no preload) |
+| D46 | Phase 6, the librarian, chosen 2026-12-14. Two saves are merged **only when they have the same link**, never because of a similar title or the same topic. Four bookmarks carry another page's title (§14 #11), so title matching would join different articles. On 2026-12-14 the library had no same-link duplicates (165 items, 165 entities): `capture()` already joins the same canonical link across sources. "Save this chat" from claude.ai, and saving from anywhere else, goes through **one Chrome extension, "Save to Kipple"**, that works on every site (claude.ai, YouTube, X, any page) and sends to Kipple on the laptop: no tunnel and no hosting | user |
+| D47 | The extension as approved (2026-12-14) and built. A toolbar button (shortcut Alt+Shift+S) opens a small box with the title and an optional "why I saved it"; right-click offers "Save link to Kipple" and "Save this page to Kipple". Saves wait in the extension's storage while Kipple or Docker is off and are sent by themselves (every minute, and when Chrome starts); a link Kipple refuses (not a web link) is listed, not retried. Installed unpacked from `extension/`, not the Chrome Web Store. Details (default): Manifest V3; it may read a page only when the user clicks (`activeTab`) and talks only to `http://127.0.0.1` (port 8000 fixed in `extension/kipple.js`); its ID is pinned by a public `key` in the manifest so Kipple accepts that one extension (`EXTENSION_IDS`). On claude.ai it loads the chat the way claude.ai's own page does (`/api/organizations/{org}/chat_conversations/{id}`, the user's session), because claude.ai only draws the messages on screen; that address is not an official API and may change, and the text on screen is the fallback. Only what the Claude importer reads leaves the page: never tool outputs, thinking or attached files' text. The title of a chat is its own name (read-only in the box) so a later export matches. Saves need `kipple serve` running | user (plan); default (details) |
+| D48 | A short link (bit.ly, t.co) or a redirect counts as **the same link** when the page it opens is already saved, and the two are merged (user, 2026-12-14). Only the worker can tell, because it sees the final address when it reads the page (`content_meta.final_url`). Checked that day: of 167 saved links, 1 redirects (to another address on the same site) and no two end on the same page, so nothing would merge yet | user |
+| D49 | What a merge looks like (user, 2026-12-14): the page and Claude Code show **one card per thing** (entity), saying where it was saved from ("Saved from YouTube and Chrome"); the user's notes from every save are kept; marking it done, or to do again, applies to every save of it. Items stay one row per save underneath | user |
+| D50 | Licence: **GNU AGPL-3.0** (user, 2026-12-14), so the project is open source and anyone may self-host it, while anyone who runs a changed copy as an online service must publish their changes; the plan is to earn from a hosted version. The SPDX id is `AGPL-3.0-only` (default: later licence versions need a deliberate choice). The fonts keep their own SIL Open Font License | user; default (`-only`) |
+| D51 | Renamed **Curio → Kipple**, tagline "Read later, now." (user, 2026-12-14). "Curio" is also a paid Mac notes app by Zengobi, a trademark risk once Kipple is sold. Names checked and dropped that day: Unpile, Tsundoku, Dogear, Lector, Shelve, Backlog Brain, Laterbase, Pith, Yomu, Steep, PileX (a well-known piles medicine), Kipp (a notes app), Now (ServiceNow's registered mark). Kipple is Philip K. Dick's word for the useless things that pile up by themselves. Renamed everywhere users see it: the page, the extension ("Save to Kipple"), the MCP server (`kipple`), the CLI command (`backlog` → `kipple`, superseding D23), the docs and the GitHub repo. Kept on purpose: the Python package `backlog_brain`, the database and Docker names (`backlog`, `backlog-brain`; Docker names the data volume after the project, so renaming it would hide the saved library) | user; default (what is kept) |
 
 ## 14. Open questions
 
@@ -746,3 +788,11 @@ re-run of item 2 was a cache hit. Observation for tuning: an empty chat yields g
     access to Watch Later since 2016; X charges for its API; claude.ai connectors reach the server
     from Anthropic's cloud, so it must be public, with OAuth or a fixed header (the free plan
     allows one custom connector).
+15. **Phase 6 details** (D46, raised 2026-12-14). Decided: short links and redirects (D48), what
+    a merge looks like (D49), not built yet. Not decided: are the other proposed librarian jobs
+    (stale-item reminders, weekly "what I learned" notes) in? Should `kipple serve` start by
+    itself with Windows, so the extension's saves never wait? (The extension itself: D47.)
+16. **Outside contributions** (raised 2026-12-14, with D50). As the only author the user can sell
+    the code under other terms too; once others' code is merged, that needs their permission. Ask
+    contributors to sign a contributor licence agreement (CLA) before the first outside pull
+    request? Not decided.

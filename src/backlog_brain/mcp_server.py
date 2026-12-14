@@ -1,6 +1,6 @@
-"""Phase 5: Curio as an MCP server, so Claude Code can use the library (SPEC §12, D44, D45).
+"""Phase 5: Kipple as an MCP server, so Claude Code can use the library (SPEC §12, D44, D45).
 
-Claude Code starts `backlog mcp` itself and talks to it over stdin/stdout. Six tools, each a thin
+Claude Code starts `kipple mcp` itself and talks to it over stdin/stdout. Six tools, each a thin
 layer over code the page and the CLI already use:
 
     search_backlog   search.search(): by meaning and by words
@@ -43,17 +43,17 @@ ACTOR = "mcp"
 DEFAULT_HTTP_PORT = 8765
 CONTENT_CHUNK = 8_000  # characters of an item's text per get_item call
 MAX_RESULTS = 25
-WORKER_COMMAND = "uv run backlog worker --once"
+WORKER_COMMAND = "uv run kipple worker --once"
 
 INSTRUCTIONS = """\
-Curio is the user's personal library of things they saved to read or watch later: YouTube
+Kipple is the user's personal library of things they saved to read or watch later: YouTube
 videos, Chrome bookmarks, X posts, their own Claude chats, and links or notes they added. Each
 saved thing has a short summary and tags, and similar things are grouped into topics, most with
 a written brief.
 
 Use these tools when the user asks what they saved about something, wants to pick what to read
 or watch next, asks about one of their topics, or asks to save something for later ("save this
-to Curio"). Search before answering from memory, and only describe items the tools returned.
+to Kipple"). Search before answering from memory, and only describe items the tools returned.
 Item ids and topic ids come from the tools; mention titles to the user, not ids.
 
 To save the current chat, call add_to_backlog without a url: a short title, and content that
@@ -178,7 +178,7 @@ def _database() -> Iterator[None]:
         yield
     except OperationalError as exc:
         raise ToolError(
-            "Curio's database is not reachable. It runs in Docker: start Docker Desktop, wait a "
+            "Kipple's database is not reachable. It runs in Docker: start Docker Desktop, wait a "
             "few seconds, then try again."
         ) from exc
 
@@ -250,8 +250,8 @@ def build_server(
     model = settings.embedding_model
     embed_query = QueryEmbedder(embedder, model)
     server = MCPServer(
-        name="curio",
-        title="Curio",
+        name="kipple",
+        title="Kipple",
         instructions=INSTRUCTIONS,
         version=__version__,
         log_level="WARNING",
@@ -355,7 +355,7 @@ def build_server(
         if brief is None:
             return (
                 f"# {topic.label} (topic {topic.id})\n\nThis topic has no brief yet. The user can "
-                "write one with `uv run backlog briefs`."
+                "write one with `uv run kipple briefs`."
             )
         return render_brief(topic, brief)
 
@@ -437,13 +437,13 @@ def build_server(
         ] = None,
     ) -> Saved:
         """Save a link to the user's library, or a note without a link (such as "save this chat
-        to Curio"). Saving the same thing twice is safe. Curio reads it and writes its summary
+        to Kipple"). Saving the same thing twice is safe. Kipple reads it and writes its summary
         later, when the user runs the worker."""
         url = url.strip() if url and url.strip() else None
         if url and content:
             raise ToolError(
                 "content is only for a note without a link. To save a link, leave content out: "
-                "Curio reads the page itself."
+                "Kipple reads the page itself."
             )
         request = CaptureRequest(
             url=url, source=Source.MANUAL, title=title, note=note, raw_content=content
@@ -456,7 +456,7 @@ def build_server(
         except (InvalidURLError, InvalidNoteError) as exc:
             raise ToolError(f"Not saved: {exc}.") from exc
         next_step = (
-            f"Saved. Curio will read it and write its summary the next time the user runs "
+            f"Saved. Kipple will read it and write its summary the next time the user runs "
             f"`{WORKER_COMMAND}`."
             if result.created
             else "It was already in the library, so nothing new was saved."

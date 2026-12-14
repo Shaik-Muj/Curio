@@ -12,12 +12,14 @@ Current state: **Phase 2 (enrichment worker) is complete and verified on real da
 D24–D31). The user's `ANTHROPIC_API_KEY` is in `.env`. Phase 1 is complete; the Claude
 *projects* import is deferred (D21). **Phase 3 (topic clustering) is complete** (D37: re-sorted on 2026-12-12
 after the YouTube backlog was read, 9 groups over 148 items). **The local web page is
-built** (D39): `backlog serve`, then open http://127.0.0.1:8000. **Phase 4 (topic briefs) is
+built** (D39): `kipple serve`, then open http://127.0.0.1:8000. **Phase 4 (topic briefs) is
 complete** (D42, D43): Groq's free gpt-oss-120b writes one brief per topic; the user's
 `GROQ_API_KEY` is in `.env`. **Phase 5 (MCP server) is complete** (D44, D45): Claude Code starts
-`backlog mcp` by itself (registered once at local scope, see SPEC §12). "Going online" (hosting,
+`kipple mcp` by itself (registered once at local scope, see SPEC §12). "Going online" (hosting,
 Google login, sharing from phone and Chrome, a claude.ai connector, pricing; SPEC §14 #14) is
-only proposed: ask before starting it.
+only proposed: ask before starting it. **Phase 6 (the librarian) has started** (D46: merge only
+same-link saves). Its first part, the **"Save to Kipple" Chrome extension** (`extension/`, D47), is
+built and was checked in a real Chrome; the rest is open (SPEC §14 #15).
 
 ## Environment (Windows machine, PowerShell 5.1)
 
@@ -43,32 +45,35 @@ only proposed: ask before starting it.
 uv sync                                    # install/refresh deps from uv.lock
 docker compose up -d                       # Postgres 16 + pgvector on 127.0.0.1:5433
 uv run alembic upgrade head                # apply migrations to DATABASE_URL
-uv run backlog serve                       # the page at http://127.0.0.1:8000 (API docs at /docs)
+uv run kipple serve                       # the page at http://127.0.0.1:8000 (API docs at /docs)
 Invoke-RestMethod -Method Post http://127.0.0.1:8000/capture -ContentType application/json `
   -Body '{"url": "https://youtu.be/dQw4w9WgXcQ", "source": "manual", "note": "why I saved it"}'
-uv run backlog import claude samples/claude/conversations.json   # or the conversations-000.zip
-uv run backlog import chrome samples/chrome/bookmarks.html --folder "Read later"
-uv run backlog import youtube "samples/youtube/Watch later-videos.csv"
-uv run backlog import urls samples/x/bookmarks.csv --source x
-uv run backlog stats
-uv run backlog worker --once               # enrich everything queued, then exit (needs API key;
+uv run kipple import claude samples/claude/conversations.json   # or the conversations-000.zip
+uv run kipple import chrome samples/chrome/bookmarks.html --folder "Read later"
+uv run kipple import youtube "samples/youtube/Watch later-videos.csv"
+uv run kipple import urls samples/x/bookmarks.csv --source x
+uv run kipple stats
+uv run kipple worker --once               # enrich everything queued, then exit (needs API key;
                                            # YouTube is paced: ~30 s per video + pauses)
-uv run backlog enrich --item 3             # enrich one item now and print its card
-uv run backlog enrich --all                # re-queue every item (after editing prompts/)
-uv run backlog enrich --retry-failed       # re-queue failed enrich jobs
-uv run backlog enrich --redo-blocked       # re-queue cards made from the title during a block
-uv run backlog cluster --dry-run           # preview topic groups: free, saves nothing
-uv run backlog cluster                     # rebuild and name the groups (Haiku, cached)
-uv run backlog cluster --incremental       # place new items into existing groups (free)
-uv run backlog clusters --items            # list groups and what is in them
-uv run backlog briefs --dry-run            # which topic briefs would be written: free, sends nothing
-uv run backlog briefs                      # write missing/out-of-date briefs (Groq free plan)
-uv run backlog briefs --topic 4            # rewrite one topic's brief now (--all: every topic)
-uv run backlog brief 4                     # print topic 4's latest brief as markdown
-uv run backlog mcp --check                 # MCP server: list tools, show topics, run one search
-uv run backlog mcp --http                  # MCP over HTTP on 127.0.0.1:8765, for testing only
-                                           # (Claude Code itself runs `backlog mcp` over stdio)
-claude mcp get curio                       # is Claude Code connected to it?
+uv run kipple enrich --item 3             # enrich one item now and print its card
+uv run kipple enrich --all                # re-queue every item (after editing prompts/)
+uv run kipple enrich --retry-failed       # re-queue failed enrich jobs
+uv run kipple enrich --redo-blocked       # re-queue cards made from the title during a block
+uv run kipple cluster --dry-run           # preview topic groups: free, saves nothing
+uv run kipple cluster                     # rebuild and name the groups (Haiku, cached)
+uv run kipple cluster --incremental       # place new items into existing groups (free)
+uv run kipple clusters --items            # list groups and what is in them
+uv run kipple briefs --dry-run            # which topic briefs would be written: free, sends nothing
+uv run kipple briefs                      # write missing/out-of-date briefs (Groq free plan)
+uv run kipple briefs --topic 4            # rewrite one topic's brief now (--all: every topic)
+uv run kipple brief 4                     # print topic 4's latest brief as markdown
+uv run kipple mcp --check                 # MCP server: list tools, show topics, run one search
+uv run kipple mcp --http                  # MCP over HTTP on 127.0.0.1:8765, for testing only
+                                           # (Claude Code itself runs `kipple mcp` over stdio)
+claude mcp get kipple                       # is Claude Code connected to it?
+# Chrome extension: chrome://extensions > Developer mode > "Load unpacked" > the extension/ folder.
+# Its saves reach Kipple only while `kipple serve` runs; until then they wait in the extension.
+node --test "tests/js/*.test.mjs"          # the extension's JS tests (pytest also runs them)
 uv run pytest                              # all tests; DB tests need `docker compose up -d`
 uv run pytest -m "not db"                  # pure unit tests only (no Postgres needed)
 uv run ruff check .                        # lint (must be clean)
@@ -88,12 +93,12 @@ src/backlog_brain/
                  manual save may be a note without a link (url=None, D44)
   jobs.py        Postgres job queue: enqueue / claim (FOR UPDATE SKIP LOCKED) / complete / fail
   events.py      record_event(): append-only event log
-  stats.py       counts for `backlog stats`
+  stats.py       counts for `kipple stats`
   api.py         FastAPI app factory: POST /capture, GET /healthz, the page (GET /, /static) and
                  /api/* for it; only local host names, cross-site browser writes refused (D39)
   library.py     web page read side: overview(), list_items() (+ a topic's brief), set_status()
   web/           the page: index.html, app.css, app.js (plain JS, no build step), fonts/ (OFL)
-  cli.py         Typer app `backlog`
+  cli.py         Typer app `kipple`
   importers/     pure parsers (file -> ImportRecord) + run_import() driver
   fetchers.py    Phase 2: article (trafilatura) / YouTube / X fetchers; degrade, except that a real
                  YouTube block raises FetchBlockedError; Pacer spaces YouTube requests out
@@ -107,14 +112,18 @@ src/backlog_brain/
   briefs.py      Phase 4: topic_states(), write_briefs() (prompt -> Groq -> check -> save a version)
   search.py      Phase 5: search() by meaning (pgvector) and words (full-text), merged by rank
   mcp_server.py  Phase 5: build_server() with the 6 MCP tools for Claude Code; serve()
+  extension.py   Phase 6: saves from the Chrome extension: classify() the link, build_request()
+extension/       Phase 6: the "Save to Kipple" Chrome extension (Manifest V3, plain JS, no build)
+                 manifest.json (its "key" pins the ID), kipple.js (kinds, reading a claude.ai chat),
+                 queue.js (the waiting list), background.js, popup.html/css/js, icons/, fonts/
 prompts/         user-tunable prompt templates (enrich_*.md, cluster_*.md, brief_*.md, README)
 migrations/      Alembic, hand-written, numbered 0001_, 0002_, ...
 tests/           pytest; tests/fixtures/ holds SYNTHETIC sample exports; tests/fakes.py Phase 2 fakes
 samples/         real user exports for manual runs (gitignored, private)
 ```
 
-Write path: `source file -> parser -> ImportRecord -> capture()`, `POST /capture -> capture()`, or
-the MCP tool `add_to_backlog -> capture()`.
+Write path: `source file -> parser -> ImportRecord -> capture()`, `POST /capture -> capture()`,
+the MCP tool `add_to_backlog -> capture()`, or the extension's `POST /api/save -> capture()`.
 `capture()` does canonicalize, entity upsert, item insert (or fill blanks), `captured` event, and
 `enrich` job, all in the caller's transaction.
 
@@ -146,7 +155,7 @@ the MCP tool `add_to_backlog -> capture()`.
   (keys, types, counts) with text redacted, not at chat contents.
 - Docker Desktop on this machine is often closed. If DB tests are all *skipped* with "Postgres not
   reachable", start Docker Desktop. The container restarts by itself.
-- Git: remote is https://github.com/Shaik-Muj/Curio (public), default branch `master`. Commit or
+- Git: remote is https://github.com/Shaik-Muj/Kipple (public), default branch `master`. Commit or
   push only when the user asks. **Never add `Co-Authored-By` or any AI-attribution trailer to
   commit messages** (user's explicit preference).
 - Claude API work: `claude-haiku-5-5` only (SPEC D32). Phase 4's briefs use Groq's free
@@ -164,7 +173,7 @@ the MCP tool `add_to_backlog -> capture()`.
   pacing, never work around a block (no proxies), and check every few items, not every batch.
 - Clustering: sklearn and umap are imported lazily (slow). A rebuild never wipes saved groups when it
   finds none. Cluster ids are stable on purpose (D35): don't delete and re-create clusters.
-- Briefs (D43): Groq is called only by `backlog briefs`, never by the page or the worker, and with
+- Briefs (D43): Groq is called only by `kipple briefs`, never by the page or the worker, and with
   cards only (no full text: the free plan allows 8,000 tokens a minute). A rewrite adds a `briefs`
   row; never update or delete old ones. Brief tests patch `briefs.build_brief_llm`, so `.env`'s
   real key is never used in pytest.
@@ -180,6 +189,15 @@ the MCP tool `add_to_backlog -> capture()`.
   well under Claude Code's MCP timeout (about 10 s now). MCP tests talk to the server through
   the SDK's in-process `Client(server)` with a fake embedder. A note without a link is a manual
   item whose url and canonical_url are both NULL (`ck_items_url_or_note`).
+- Chrome extension (D47): Kipple decides a save's kind (source) from the link, in `extension.py`,
+  not in JS; the JS kinds only label the popup. It may write only to `POST /api/save`, and only
+  the ID pinned by the manifest's `key` (`config.EXTENSION_ID`) is accepted: never loosen the
+  Origin check for other paths. On claude.ai it reads the chat through claude.ai's own,
+  unofficial address; `readClaudeChat` must stay self-contained (it runs inside the tab) and must
+  only pass on what the Claude importer reads (no tool outputs, thinking or file text). Nothing is
+  lost while Kipple is off: saves wait in `chrome.storage` (queue.js). The popup builds its DOM
+  with text nodes, never `innerHTML`. Test JS with `node --test "tests/js/*.test.mjs"`; check the look with
+  headless-Chrome screenshots.
 - Phase 2 tests use the fakes in `tests/fakes.py` (`httpx2.MockTransport` web, FakeLLM,
   FakeEmbedder, FakeTranscripts). Live checks against public pages are fine manually, never in
   pytest.

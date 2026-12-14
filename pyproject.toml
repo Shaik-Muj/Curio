@@ -1,7 +1,9 @@
 [project]
 name = "backlog-brain"
 version = "0.1.0"
-description = "Personal knowledge graph over everything saved to read/watch later."
+description = "Kipple: read later, now. Everything you saved to read or watch later, read and sorted for you."
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
 authors = [
     { name = "Shaik-Muj", email = "mesmh0810@gmail.com" }
 ]
@@ -27,7 +29,7 @@ dependencies = [
 ]
 
 [project.scripts]
-backlog = "backlog_brain.cli:app"
+kipple = "backlog_brain.cli:app"
 
 [build-system]
 requires = ["uv_build>=0.13.9,<0.14.0"]

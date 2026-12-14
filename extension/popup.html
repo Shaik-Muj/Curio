@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Save to Kipple</title>
+    <link rel="stylesheet" href="popup.css">
+    <script type="module" src="popup.js"></script>
+  </head>
+  <body>
+    <main>
+      <header class="top">
+        <img src="icons/kipple-32.png" alt="" width="20" height="20">
+        <span class="brand">Kipple</span>
+        <span id="kind" class="kind"></span>
+      </header>
+
+      <form id="form" hidden>
+        <label class="field">
+          <span class="label">Title</span>
+          <input id="title" type="text" autocomplete="off" spellcheck="false">
+        </label>
+        <p id="url" class="url"></p>
+        <label class="field">
+          <span class="label">Why I saved it <span class="optional">optional</span></span>
+          <textarea id="note" rows="3"></textarea>
+        </label>
+        <p id="chat" class="chat" hidden></p>
+        <div class="actions">
+          <button id="save" type="submit">Save</button>
+          <span class="hint">Enter · Ctrl+Enter in the note</span>
+        </div>
+      </form>
+
+      <p id="status" class="status" role="status" aria-live="polite"></p>
+
+      <section id="waiting" class="list" hidden>
+        <h2>Waiting for Kipple <span id="waiting-count" class="n"></span></h2>
+        <p class="why">Kept here and sent by themselves once Kipple is running (<code>uv run kipple serve</code>).</p>
+        <ul id="waiting-list"></ul>
+        <button id="retry" type="button" class="ghost">Try again now</button>
+      </section>
+
+      <section id="refused" class="list" hidden>
+        <h2>Not saved</h2>
+        <ul id="refused-list"></ul>
+        <button id="clear" type="button" class="ghost">Clear</button>
+      </section>
+    </main>
+  </body>
+</html>

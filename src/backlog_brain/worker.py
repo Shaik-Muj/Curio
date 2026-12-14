@@ -1,9 +1,9 @@
-"""`backlog worker`: process `enrich` jobs from the Postgres queue (SPEC §4 jobs, §12).
+"""`kipple worker`: process `enrich` jobs from the Postgres queue (SPEC §4 jobs, §12).
 
 Claiming uses FOR UPDATE SKIP LOCKED, so several workers can run side by side. Outcomes:
 * success                  -> job done
 * temporary error          -> job re-queued with exponential backoff (jobs.fail)
-* permanent error/refusal  -> job failed now; `backlog enrich --retry-failed` re-queues it
+* permanent error/refusal  -> job failed now; `kipple enrich --retry-failed` re-queues it
 * bad credentials          -> job handed back untouched and the worker stops (nothing burned)
 * site refuses everything  -> same: job handed back, worker stops, try again later (D33)
 """

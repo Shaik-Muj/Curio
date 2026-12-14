@@ -1,4 +1,4 @@
-"""`backlog` CLI smoke tests against the test database."""
+"""`kipple` CLI smoke tests against the test database."""
 
 from __future__ import annotations
 

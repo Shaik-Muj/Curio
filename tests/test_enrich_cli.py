@@ -1,4 +1,4 @@
-"""`backlog worker` / `backlog enrich` / stats line, with fake services injected."""
+"""`kipple worker` / `kipple enrich` / stats line, with fake services injected."""
 
 from __future__ import annotations
 
@@ -93,7 +93,7 @@ def test_failed_jobs_and_retry(runner, db: Engine, db_url, monkeypatch) -> None:
     add_chat(db)
     result = runner.invoke(cli.app, ["worker", "--once"])
     assert "1 failed" in flat(result.output)
-    assert "backlog enrich --retry-failed" in flat(result.output)
+    assert "kipple enrich --retry-failed" in flat(result.output)
 
     result = runner.invoke(cli.app, ["enrich", "--retry-failed"])
     assert "1 failed job(s) queued again" in flat(result.output)

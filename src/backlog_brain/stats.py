@@ -1,4 +1,4 @@
-"""Counts for `backlog stats`."""
+"""Counts for `kipple stats`."""
 
 from __future__ import annotations
 

@@ -236,7 +236,7 @@ def test_add_to_backlog_saves_a_link_once(server, db: Engine) -> None:
     args = {"url": "https://example.com/post?utm_source=x", "note": "for the talk"}
     first = data(call(server, "add_to_backlog", args))
     assert (first["created"], first["status"]) == (True, "to do")
-    assert "backlog worker" in first["next_step"]
+    assert "kipple worker" in first["next_step"]
     again = data(call(server, "add_to_backlog", args))
     assert (again["created"], again["item_id"]) == (False, first["item_id"])
 

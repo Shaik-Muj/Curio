@@ -1,4 +1,4 @@
-// Curio's local page. Plain JavaScript, no build step.
+// Kipple's local page. Plain JavaScript, no build step.
 // Design: the user's own mockup, final version of 2026-12-08 (D40).
 // Everything from the database is added as text (never as HTML), because titles and summaries
 // come from web pages that anyone could have written.
@@ -26,7 +26,7 @@
     title_only: 'no text found: card made from the title',
     not_read: 'not read yet',
   };
-  // A video Curio could not read (captions off, or the video is gone) shows a plain card: no
+  // A video Kipple could not read (captions off, or the video is gone) shows a plain card: no
   // summary guessed from its title (D41). The guess stays in the database.
   const PLAIN_VIDEO_FLAG = 'could not be read';
   const isPlainVideo = (c) => c.source === 'youtube' && c.reading === 'title_only';
@@ -37,8 +37,8 @@
   };
   const DONE = 'consumed';
   const CLOSED = [DONE, 'archived'];
-  const WORKER_COMMAND = 'uv run backlog worker --once --max-jobs 20';
-  const BRIEF_COMMAND = 'uv run backlog briefs';
+  const WORKER_COMMAND = 'uv run kipple worker --once --max-jobs 20';
+  const BRIEF_COMMAND = 'uv run kipple briefs';
   const MAX_BRICKS = 40; // above this the progress bar is one long bar instead of one brick each
 
   // ------------------------------------------------------------------ building blocks
@@ -171,7 +171,7 @@
     try {
       response = await fetch(path, options);
     } catch {
-      throw new Error("Can't reach Curio. Is `backlog serve` still running?");
+      throw new Error("Can't reach Kipple. Is `kipple serve` still running?");
     }
     let data = null;
     try {
@@ -185,7 +185,7 @@
       if (Array.isArray(detail)) message = detail.map((d) => d.msg).join('; ');
       else if (typeof detail === 'string') message = detail;
       else if (response.status >= 500) {
-        message = 'Something went wrong inside Curio. If Docker Desktop is closed, start it and reload.';
+        message = 'Something went wrong inside Kipple. If Docker Desktop is closed, start it and reload.';
       } else message = `Something went wrong (${response.status}).`;
       const error = new Error(message);
       error.status = response.status;
@@ -238,7 +238,7 @@
 
   async function homeView() {
     const o = await api('/api/overview');
-    document.title = 'Curio';
+    document.title = 'Kipple';
     const grouped = o.topics.reduce((n, t) => n + t.count, 0);
     let lead = 'Nothing saved yet. Use "Save a link", or run an import.';
     if (o.total) {
@@ -324,7 +324,7 @@
       h('p', {}, 'Grouped by what they are about, not by where you saved them'));
     if (!topics.length) {
       fill(section, head, h('div', { class: 'empty-tiles' }, 'No topics yet. They appear after you run ',
-        h('code', {}, 'backlog cluster'), '.'));
+        h('code', {}, 'kipple cluster'), '.'));
       return section;
     }
     const allParts = topics.flatMap((t) => t.parts);
@@ -430,11 +430,11 @@
     const [top] = bySize(w.sources);
     if (top && w.sources[top] * 2 > w.count) lines.push(`Mostly ${sourceOf(top).long}.`);
     if (w.queued) {
-      lines.push(`${w.queued} ${w.queued === 1 ? 'is' : 'are'} in the queue. YouTube lets Curio read about `
+      lines.push(`${w.queued} ${w.queued === 1 ? 'is' : 'are'} in the queue. YouTube lets Kipple read about `
         + '20 a day, so they come in a few at a time and then join a topic.');
     }
     if (w.title_only) {
-      lines.push(`${plural(w.title_only, 'was', 'were')} tried, but Curio found no text to read.`);
+      lines.push(`${plural(w.title_only, 'was', 'were')} tried, but Kipple found no text to read.`);
     }
     if (w.not_read) lines.push(`${plural(w.not_read, 'has', 'have')} not been read and nothing is queued for ${w.not_read === 1 ? 'it' : 'them'}.`);
     if (!w.queued) lines.push('Nothing is in the queue right now.');
@@ -450,7 +450,7 @@
       waitingText(w).map((text) => h('p', {}, text)),
       w.queued
         ? h('p', { class: 'note-box' }, icon('shield', 18),
-          h('span', {}, 'If YouTube says no, Curio stops by itself. Nothing is lost: run it again the next day.'))
+          h('span', {}, 'If YouTube says no, Kipple stops by itself. Nothing is lost: run it again the next day.'))
         : null,
       h('div', { class: 'waiting-foot' },
         w.queued ? commandBox() : null,
@@ -506,7 +506,7 @@
         crumb: 'Waiting to be read',
         eyebrow: `Waiting · ${plural(n, 'item', 'items')}`,
         title: 'Waiting to be read',
-        lead: 'Not read yet, or Curio could not get their text. YouTube videos are read about 20 a day.',
+        lead: 'Not read yet, or Kipple could not get their text. YouTube videos are read about 20 a day.',
         hero: 'tone-lime',
       };
     }
@@ -542,7 +542,7 @@
     for (const [key, value] of Object.entries(ctx)) if (value) query.set(key, value);
     const page = await api(`/api/items?${query}`);
     const copy = listCopy(page, ctx);
-    document.title = `${copy.crumb} · Curio`;
+    document.title = `${copy.crumb} · Kipple`;
 
     // Counts that change when an item is ticked, and the parts of the page that show them.
     const counts = { ...page.statuses, minutes: page.minutes_left };
@@ -748,7 +748,7 @@
       b.new_since
         ? h('p', { class: 'brief-new' },
           `${plural(b.new_since, 'item', 'items')} joined since. `,
-          h('code', {}, `backlog briefs --topic ${t.id}`), ' rewrites it.')
+          h('code', {}, `kipple briefs --topic ${t.id}`), ' rewrites it.')
         : null,
       h('p', { class: 'brief-overview' }, b.overview),
       section('Key ideas', points(b.key_ideas)),
@@ -888,7 +888,7 @@
   }
 
   function errorView(error) {
-    document.title = 'Curio';
+    document.title = 'Kipple';
     return h('main', { class: 'wrap' },
       h('section', { class: 'error-box' },
         h('h1', { tabindex: '-1' }, error.status === 404 ? 'Not found' : "Couldn't load this page"),
@@ -973,7 +973,7 @@
       const note = saveNote.value.trim();
       const saved = await post('/capture', { url: saveUrl.value.trim(), source: 'manual', note: note || null });
       saveMsg.textContent = saved.created
-        ? 'Saved. Curio reads it the next time you run the worker.'
+        ? 'Saved. Kipple reads it the next time you run the worker.'
         : 'You had already saved this link.';
       saveForm.reset();
       render();

@@ -1,0 +1,32 @@
+{
+  "manifest_version": 3,
+  "name": "Save to Kipple",
+  "version": "0.1.0",
+  "description": "Save the page, video, post or Claude chat you are looking at to Kipple, your read-later library on this computer.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqfSxS+aMSUOXyjoC0gEwG8Tql9BL1hIdk72+53atQ6u2RhFUXyalUyWjJnKGw3TZH5R64iZoNVjZlVk+NVoSR0gQuWtPo52fTj9FIEOmNPlxn6WvOyq6CnDBV8QxW2fGqx/C2kK+psPOrGA50gulxKmJKHKbMP/OX+WGEojAY7pdCNe3mzWxkMSLVFSzVzBFUt4qLz/LmSqqgStCTzTzVTb8ucEX4GNgGrbA1iDb1i2YfPJ1wYVMezbYv21nBBRrw0MshBAcMEihVqfOg3mB02tqaoAnUt0sKJVnIV0suK/6VF/mIZF0OCLmTEDRQz8pjfOpAYvQYY7qttPoDGKW4wIDAQAB",
+  "minimum_chrome_version": "120",
+  "permissions": ["activeTab", "scripting", "contextMenus", "storage", "unlimitedStorage", "alarms"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": {
+    "default_title": "Save to Kipple",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/kipple-16.png",
+      "32": "icons/kipple-32.png",
+      "48": "icons/kipple-48.png"
+    }
+  },
+  "icons": {
+    "16": "icons/kipple-16.png",
+    "32": "icons/kipple-32.png",
+    "48": "icons/kipple-48.png",
+    "128": "icons/kipple-128.png"
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": { "default": "Alt+Shift+S" },
+      "description": "Save this page to Kipple"
+    }
+  }
+}

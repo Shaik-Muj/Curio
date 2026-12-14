@@ -223,7 +223,7 @@ class Brief(Base):
     )
     cluster_label: Mapped[str | None] = mapped_column(Text)  # the topic's name back then
     model: Mapped[str] = mapped_column(Text)
-    content: Mapped[str] = mapped_column(Text)  # markdown, for `backlog brief`
+    content: Mapped[str] = mapped_column(Text)  # markdown, for `kipple brief`
     # The answer with item ids (see briefs.py), for the web page
     body: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
     # The members it was written from

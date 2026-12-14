@@ -402,7 +402,7 @@ def write_briefs(
     if topic is not None:
         states = [s for s in states if s.cluster_id == topic]
         if not states:
-            raise BriefError(f"there is no topic #{topic} (see `backlog clusters`)")
+            raise BriefError(f"there is no topic #{topic} (see `kipple clusters`)")
     report = BriefsReport(llm.model)
 
     for state in states:

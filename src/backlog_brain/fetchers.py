@@ -32,7 +32,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx2
 import trafilatura
 
-USER_AGENT = "Mozilla/5.0 (compatible; curio/0.1; personal read-later library)"
+USER_AGENT = "Mozilla/5.0 (compatible; kipple/0.1; personal read-later library)"
 MIN_ARTICLE_CHARS = 50
 MAX_AUTHOR_CHARS = 80
 _TWEET_PATH_RE = re.compile(r"^/i/status/(\d+)$")

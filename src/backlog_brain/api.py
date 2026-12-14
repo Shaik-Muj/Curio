@@ -1,4 +1,4 @@
-"""HTTP API (docs/SPEC.md §6) and the local web page (D39). Run with `backlog serve`."""
+"""HTTP API (docs/SPEC.md §6) and the local web page (D39). Run with `kipple serve`."""
 
 from __future__ import annotations
 
@@ -6,26 +6,27 @@ import mimetypes
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response, status
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import text
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from backlog_brain import __version__, library
+from backlog_brain import __version__, extension, library
 from backlog_brain.capture import API_JOB_PRIORITY, CaptureRequest, capture
 from backlog_brain.config import Settings, get_settings
 from backlog_brain.db import make_engine, make_session_factory
-from backlog_brain.models import ItemStatus, Source
+from backlog_brain.models import Item, ItemStatus, Source
 from backlog_brain.urls import InvalidURLError
 
 WEB_DIR = Path(__file__).parent / "web"
 LOCAL_HOSTS = ("127.0.0.1", "localhost")
+SAVE_PATH = "/api/save"  # the only write the Chrome extension may make (D47)
 # Python only knows .woff2 on some systems; without this the fonts are sent as text/plain
 mimetypes.add_type("font/woff2", ".woff2")
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
@@ -62,18 +63,52 @@ class StatusIn(BaseModel):
     status: ItemStatus
 
 
+class ExtensionSaveIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    url: str = Field(min_length=1, max_length=8192)
+    title: str | None = Field(default=None, max_length=2000, description="The tab's title")
+    note: str | None = Field(default=None, max_length=20_000, description="Why you saved it")
+    saved_at: AwareDatetime | None = Field(
+        default=None, description="When the button was pressed (a save may wait while offline)"
+    )
+    chat: dict[str, Any] | None = Field(
+        default=None, description="On a claude.ai chat: the conversation, as its page loads it"
+    )
+    page_text: str | None = Field(
+        default=None, max_length=2_000_000, description="A chat's text from the screen"
+    )
+
+
+class ExtensionSaveOut(BaseModel):
+    item_id: int
+    created: bool
+    source: Source
+    title: str | None
+    status: ItemStatus
+    read_from: str | None = Field(description="How a chat was read: claude.ai, screen or none")
+
+
+def _invalid_url(exc: InvalidURLError) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        detail=[{"loc": ["body", "url"], "msg": str(exc), "type": "invalid_url"}],
+    )
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     engine = make_engine(settings.database_url)
     session_factory = make_session_factory(engine)
     model = settings.embedding_model
+    extension_origins = frozenset(f"chrome-extension://{i}" for i in settings.extension_ids)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         yield
         engine.dispose()
 
-    app = FastAPI(title="backlog-brain", version=__version__, lifespan=lifespan)
+    app = FastAPI(title="Kipple", version=__version__, lifespan=lifespan)
 
     @app.middleware("http")
     async def same_origin_writes(
@@ -81,11 +116,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> Response:
         """Refuse writes that a browser sends on behalf of another website.
 
-        Browsers always send `Origin` with a cross-site POST; scripts and curl send none.
+        Browsers always send `Origin` with a cross-site POST; scripts and curl send none. The
+        one exception is the "Save to Kipple" extension, and only for its save address.
         """
         if request.method not in SAFE_METHODS:
             origin = request.headers.get("origin")
-            if origin is not None and urlsplit(origin).netloc != request.headers.get("host"):
+            if (
+                origin is not None
+                and urlsplit(origin).netloc != request.headers.get("host")
+                and not (request.url.path == SAVE_PATH and origin in extension_origins)
+            ):
                 return JSONResponse(
                     {"detail": "Cross-site request refused"}, status.HTTP_403_FORBIDDEN
                 )
@@ -121,18 +161,57 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     log_repeat=True,
                 )
         except InvalidURLError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=[{"loc": ["body", "url"], "msg": str(exc), "type": "invalid_url"}],
-            ) from exc
+            raise _invalid_url(exc) from exc
         if not result.created:
             response.status_code = status.HTTP_200_OK
+        assert result.canonical_url is not None  # a save with a link
         return CaptureOut(
             item_id=result.item_id,
             entity_id=result.entity_id,
             canonical_url=result.canonical_url,
             created=result.created,
             status=ItemStatus(result.status),
+        )
+
+    @app.post(
+        SAVE_PATH,
+        response_model=ExtensionSaveOut,
+        status_code=status.HTTP_201_CREATED,
+        responses={200: {"model": ExtensionSaveOut, "description": "Already saved"}},
+    )
+    def extension_save(body: ExtensionSaveIn, response: Response) -> ExtensionSaveOut:
+        """Save from the "Save to Kipple" extension. Kipple decides the kind from the link."""
+        save = extension.ExtensionSave(
+            url=body.url,
+            title=body.title,
+            note=body.note,
+            saved_at=body.saved_at,
+            chat=body.chat,
+            page_text=body.page_text,
+        )
+        try:
+            request, refresh = extension.build_request(save)
+            with session_factory.begin() as session:
+                result = capture(
+                    session,
+                    request,
+                    actor=extension.ACTOR,
+                    job_priority=API_JOB_PRIORITY,
+                    log_repeat=True,
+                    refresh_from_source=refresh,
+                )
+                title = session.scalar(select(Item.title).where(Item.id == result.item_id))
+        except InvalidURLError as exc:
+            raise _invalid_url(exc) from exc
+        if not result.created:
+            response.status_code = status.HTTP_200_OK
+        return ExtensionSaveOut(
+            item_id=result.item_id,
+            created=result.created,
+            source=request.source,
+            title=title,
+            status=ItemStatus(result.status),
+            read_from=request.meta.get("read_from"),
         )
 
     @app.get("/healthz")

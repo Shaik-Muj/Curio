@@ -1,8 +1,8 @@
 # Prompts
 
 These are the prompts sent to the models: `enrich_*` by the worker for every saved item and
-`cluster_*` by `backlog cluster` for every topic group that needs a name (both to Claude Haiku),
-and `brief_*` by `backlog briefs` for every topic's brief (to Groq's gpt-oss-120b). Edit them
+`cluster_*` by `kipple cluster` for every topic group that needs a name (both to Claude Haiku),
+and `brief_*` by `kipple briefs` for every topic's brief (to Groq's gpt-oss-120b). Edit them
 freely; they are read fresh on every run.
 
 | File | What it is |
@@ -20,7 +20,7 @@ class `BriefAnswer` (overview, key ideas, agreements, disagreements, read in ful
 citing item numbers). So you never need to describe JSON here; tune the wording, tone and rules
 instead.
 
-After editing `brief_*`, `uv run backlog briefs --all` rewrites every topic's brief (free; the
+After editing `brief_*`, `uv run kipple briefs --all` rewrites every topic's brief (free; the
 old versions are kept). A topic whose items and prompts did not change is skipped.
 
 ## Placeholders in `enrich_user.md`
@@ -42,10 +42,10 @@ Write `$name`. Write `$$` for a literal dollar sign.
 
 ```powershell
 # 1. edit a prompt file, then re-run one item right away and look at the card:
-uv run backlog enrich --item 3
+uv run kipple enrich --item 3
 # 2. happy with it? redo every item with the new prompt:
-uv run backlog enrich --all
-uv run backlog worker --once
+uv run kipple enrich --all
+uv run kipple worker --once
 ```
 
 Results are cached by everything that goes into the request: model, settings, both rendered
