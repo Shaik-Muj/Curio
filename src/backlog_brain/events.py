@@ -30,6 +30,8 @@ class EventType(StrEnum):
     STATUS_CHANGED = "status_changed"
     # Phase 4
     BRIEF_GENERATED = "brief_generated"
+    # Phase 6, the librarian (D48, D52)
+    ENTITY_MERGED = "entity_merged"
 
 
 def record_event(

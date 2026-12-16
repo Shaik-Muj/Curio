@@ -20,8 +20,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
-from sqlalchemy import ColumnElement, func, literal_column, select
-from sqlalchemy.orm import Session
+from sqlalchemy import ColumnElement, exists, func, literal_column, select
+from sqlalchemy.orm import Session, aliased
 
 from backlog_brain.library import CLOSED, DONE
 from backlog_brain.models import Embedding, Entity, Item
@@ -60,13 +60,20 @@ def query_text(model: str, query: str) -> str:
 
 
 def _filters(source: str | None, status: StatusFilter) -> list[ColumnElement[bool]]:
+    """`source`: this save came from there. `status` is the whole thing's (D49): it is open
+    while any of its saves is, and done when none is open and one is done."""
     where: list[ColumnElement[bool]] = []
     if source:
         where.append(Item.source == source)
+    save = aliased(Item)
+    any_open = exists().where(save.entity_id == Item.entity_id, save.status.not_in(CLOSED))
     if status == "open":
-        where.append(Item.status.not_in(CLOSED))
+        where.append(any_open)
     elif status == "done":
-        where.append(Item.status == DONE)
+        where += [
+            ~any_open,
+            exists().where(save.entity_id == Item.entity_id, save.status == DONE),
+        ]
     return where
 
 

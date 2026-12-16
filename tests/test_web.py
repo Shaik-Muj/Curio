@@ -63,13 +63,14 @@ class Shelf:
         tags: Sequence[str] = ("tag",),
         minutes: int | None = 5,
         note: str | None = None,
+        url: str | None = None,  # the same link twice is one thing saved twice
     ) -> tuple[int, int]:
         self.n += 1
         with self.factory.begin() as s:
             saved = capture(
                 s,
                 CaptureRequest(
-                    url=f"https://www.example.com/{self.n}",
+                    url=url or f"https://www.example.com/{self.n}",
                     source=source,
                     title=title or f"Item {self.n}",
                     raw_content=content,
@@ -83,7 +84,10 @@ class Shelf:
                          "enriched_at = now() WHERE id = :id"),
                     {"s": summary, "t": list(tags), "m": minutes, "id": saved.item_id},
                 )  # fmt: skip
-            if embedded:
+            has_vector = s.scalar(
+                text("SELECT 1 FROM embeddings WHERE entity_id = :e"), {"e": saved.entity_id}
+            )
+            if embedded and not has_vector:
                 s.add(Embedding(entity_id=saved.entity_id, model=MODEL, dim=3, vector=[1, 0, 0]))
             if not queued:
                 s.execute(
@@ -223,7 +227,7 @@ def test_topic_list(web: TestClient, stocked: dict[str, int]) -> None:
 def test_loose_and_waiting_lists(web: TestClient, stocked: dict[str, int]) -> None:
     loose = web.get("/api/items", params={"place": "loose"}).json()
     assert ids_of(loose) == [stocked["loose"]]
-    assert loose["items"][0]["note"] == "for the blog post"
+    assert loose["items"][0]["notes"] == ["for the blog post"]
     waiting = web.get("/api/items", params={"place": "waiting"}).json()
     assert {c["id"]: c["reading"] for c in waiting["items"]} == {
         stocked["queued"]: "queued",

@@ -1,6 +1,12 @@
-"""What the local web page shows (docs/SPEC.md §12, D39): an overview, item lists, marking done.
+"""What the local web page shows (docs/SPEC.md §12, D39, D49): an overview, cards, marking done.
 
-Everything here only reads, except `set_status`. Every item is in exactly one place: a topic (its
+One card per thing (an entity, D49). A thing saved from two places, or through a short link that
+leads to a saved page (D48), is one card: it says where it was saved from and keeps every save's
+note. Its title, summary, tags, minutes and kind come from its **main save**: the oldest save
+Kipple could read, else the oldest save. It counts as "to do" while any of its saves is, and
+marking it done (or to do) applies to every save of it. Items stay one row per save underneath.
+
+Everything here only reads, except `set_status`. Every card is in exactly one place: a topic (its
 entity is in a cluster), "loose" (read and embedded, but in no cluster) or "waiting" (not read
 yet, or read without any text). "Read" means what clustering means by it (`ready_entity_ids`).
 """
@@ -9,13 +15,13 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel
-from sqlalchemy import ColumnElement, Select, Subquery, exists, func, select, update
+from sqlalchemy import ColumnElement, Subquery, case, exists, func, select, update
+from sqlalchemy.dialects.postgresql import aggregate_order_by, distinct_on
 from sqlalchemy.orm import Session
 
 from backlog_brain import jobs
@@ -47,8 +53,9 @@ _PICK_KEYS = ("read_in_full", "skip")
 
 
 class Card(BaseModel):
-    id: int
-    source: str
+    id: int  # the item id of its main save
+    source: str  # its main save's source: the card's kind
+    sources: list[str]  # every source it was saved from, first save first (D49)
     title: str
     url: str | None  # None for a note saved without a link (D44)
     site: str
@@ -57,8 +64,9 @@ class Card(BaseModel):
     tags: list[str]
     minutes: int | None
     status: str
-    note: str | None  # the user's own why_saved, never the AI guess
-    saved_at: datetime
+    notes: list[str]  # the user's own why_saved from every save, never the AI guess
+    saved_at: datetime  # its first save
+    item_ids: list[int]  # every save of it
     topic_id: int | None
     topic_label: str | None
     # Its place in its topic, most typical first. A topic page numbers its cards with it, so a
@@ -105,7 +113,7 @@ class TopicBrief(BaseModel):
 
 
 class TopicPart(BaseModel):
-    """A topic's items with one source and one status, so the page can filter its tiles."""
+    """A topic's cards with one kind and one status, so the page can filter its tiles."""
 
     source: str
     status: str
@@ -153,75 +161,141 @@ class ItemPage(BaseModel):
     items: list[Card]
     sources: dict[str, int]  # counts for the same filters, ignoring the source filter
     statuses: dict[str, int]  # "open", "done", "all": the same filters, ignoring the status one
-    minutes_left: int  # estimated minutes of the items not done yet, ignoring the status filter
+    minutes_left: int  # estimated minutes of the cards not done yet, ignoring the status filter
     topic: Topic | None = None
     brief: TopicBrief | None = None  # the topic's latest brief, on a topic's page
 
 
-@dataclass(frozen=True, slots=True)
-class _Flags:
-    ready: ColumnElement[bool]
-    queued: ColumnElement[bool]
-    has_text: ColumnElement[bool]
-
-    @classmethod
-    def build(cls, model: str) -> _Flags:
-        return cls(
-            ready=Item.entity_id.in_(ready_entity_ids(model)),
-            queued=exists().where(
-                Job.dedupe_key == func.concat(f"{jobs.ENRICH}:item:", Item.id),
-                Job.status.in_(ACTIVE_JOBS),
-            ),
-            has_text=func.btrim(func.coalesce(Item.raw_content, ""), " \n\r\t") != "",
-        )
+# ---------------------------------------------------------------------------- the card query
 
 
-def _ranks() -> Subquery:
-    """Every topic item's place in its topic: most typical first, the order of a topic's page."""
+def _has_text() -> ColumnElement[bool]:
+    """Blank text is never stored (capture and the worker store NULL instead), so a NULL check
+    is enough, and it doesn't read megabytes of transcripts on every page load."""
+    return Item.raw_content.is_not(None)
+
+
+def _readable() -> ColumnElement[bool]:
+    """This save was read and has text (its card did not come from the title alone)."""
+    return Item.enriched_at.is_not(None) & _has_text()
+
+
+def _main() -> Subquery:
+    """Each thing's main save: the oldest one Kipple could read, else the oldest one."""
+    return (
+        select(Item.entity_id, Item.id.label("item_id"))
+        .ext(distinct_on(Item.entity_id))
+        .order_by(Item.entity_id, _readable().desc(), Item.id)
+        .subquery("main")
+    )
+
+
+def _saves() -> Subquery:
+    """What all the saves of each thing add up to."""
+    queued = exists().where(
+        Job.dedupe_key == func.concat(f"{jobs.ENRICH}:item:", Item.id),
+        Job.status.in_(ACTIVE_JOBS),
+    )
+    in_order = (Item.saved_at, Item.id)
     return (
         select(
-            Item.id.label("item_id"),
+            Item.entity_id,
+            func.array_agg(aggregate_order_by(Item.source, *in_order)).label("sources"),
+            func.array_agg(aggregate_order_by(Item.why_saved, *in_order))
+            .filter(Item.why_saved.is_not(None))
+            .label("notes"),
+            func.array_agg(aggregate_order_by(Item.id, Item.id)).label("item_ids"),
+            func.min(Item.saved_at).label("first_saved"),
+            func.bool_or(Item.status.not_in(CLOSED)).label("open"),
+            func.bool_or(Item.status == str(ItemStatus.SAVED)).label("any_saved"),
+            func.bool_or(Item.status == DONE).label("any_done"),
+            func.bool_or(queued).label("queued"),
+            func.string_agg(
+                func.concat_ws(
+                    " ",
+                    Item.title,
+                    Item.summary,
+                    Item.why_saved,
+                    func.array_to_string(Item.tags, " "),
+                    Item.url,
+                ),
+                " ",
+            ).label("haystack"),
+        )
+        .group_by(Item.entity_id)
+        .subquery("saves")
+    )
+
+
+def _card_status(saves: Subquery) -> ColumnElement[str]:
+    """To do while any save is; else done if any save is done; else archived."""
+    return case(
+        (saves.c.any_saved, str(ItemStatus.SAVED)),
+        (saves.c.open, str(ItemStatus.TRIAGED)),
+        (saves.c.any_done, DONE),
+        else_=str(ItemStatus.ARCHIVED),
+    )
+
+
+def _ranks(main: Subquery | None = None) -> Subquery:
+    """Every topic member's place in its topic: most typical first, the order of its page."""
+    main = main if main is not None else _main()
+    return (
+        select(
+            ClusterMember.entity_id,
             ClusterMember.cluster_id,
             func.row_number()
             .over(
                 partition_by=ClusterMember.cluster_id,
-                order_by=(ClusterMember.score.desc().nulls_last(), Item.id),
+                order_by=(ClusterMember.score.desc().nulls_last(), main.c.item_id),
             )
             .label("rank"),
         )
-        .join(ClusterMember, ClusterMember.entity_id == Item.entity_id)
+        .join(main, main.c.entity_id == ClusterMember.entity_id)
         .subquery("ranks")
     )
 
 
-def _cards(flags: _Flags) -> Select:
-    """Card columns only: never raw_content, which can be megabytes."""
-    ranks = _ranks()
+def _card_table(model: str) -> Subquery:
+    """One row per thing: its main save's card columns, never raw_content (megabytes)."""
+    main = _main()
+    saves = _saves()
+    ranks = _ranks(main)
     return (
         select(
             Item.id,
+            Item.entity_id,
             Item.source,
             func.coalesce(func.nullif(Item.title, ""), Entity.title).label("title"),
             Item.url,
             Item.summary,
             Item.tags,
             Item.est_minutes,
-            Item.status,
-            Item.why_saved,
-            Item.saved_at,
+            _card_status(saves).label("status"),
+            saves.c.open,
+            saves.c.sources,
+            saves.c.notes,
+            saves.c.item_ids,
+            saves.c.first_saved.label("saved_at"),
             Item.enriched_at,
             Item.content_meta["author"].astext.label("author"),
             ClusterMember.cluster_id,
+            ClusterMember.score,
             Cluster.label.label("topic_label"),
             ranks.c.rank,
-            flags.ready.label("ready"),
-            flags.queued.label("queued"),
-            flags.has_text.label("has_text"),
+            Item.entity_id.in_(ready_entity_ids(model)).label("ready"),
+            saves.c.queued,
+            _has_text().label("has_text"),
+            func.concat_ws(" ", saves.c.haystack, Entity.title).label("haystack"),
         )
+        .select_from(main)
+        .join(Item, Item.id == main.c.item_id)
+        .join(saves, saves.c.entity_id == main.c.entity_id)
         .join(Entity, Entity.id == Item.entity_id)
         .outerjoin(ClusterMember, ClusterMember.entity_id == Item.entity_id)
         .outerjoin(Cluster, Cluster.id == ClusterMember.cluster_id)
-        .outerjoin(ranks, ranks.c.item_id == Item.id)
+        .outerjoin(ranks, ranks.c.entity_id == Item.entity_id)
+        .subquery("cards")
     )
 
 
@@ -239,10 +313,15 @@ def _site(url: str | None) -> str:
     return (urlsplit(url).hostname or "").removeprefix("www.") if url else ""
 
 
+def _unique(values: Iterable[str | None]) -> list[str]:
+    return list(dict.fromkeys(v for v in values if v and v.strip()))
+
+
 def _card(row: Any) -> Card:
     return Card(
         id=row.id,
         source=row.source,
+        sources=_unique(row.sources or ()),
         title=row.title or row.url or "(untitled note)",
         url=row.url,
         site=_site(row.url),
@@ -251,8 +330,9 @@ def _card(row: Any) -> Card:
         tags=list(row.tags or ()),
         minutes=row.est_minutes,
         status=row.status,
-        note=row.why_saved,
+        notes=_unique(row.notes or ()),
         saved_at=row.saved_at,
+        item_ids=sorted(row.item_ids or ()),
         topic_id=row.cluster_id,
         topic_label=row.topic_label,
         rank=row.rank,
@@ -260,21 +340,28 @@ def _card(row: Any) -> Card:
     )
 
 
+# ---------------------------------------------------------------------------- reading
+
+
 def topics(session: Session) -> list[Topic]:
     found: dict[int, Topic] = {}
     sources: dict[int, Counter[str]] = {}
     parts: dict[tuple[int, str, str], TopicPart] = {}
+    main = _main()
+    saves = _saves()
     for cluster_id, label, description, source, status, minutes in session.execute(
         select(
             Cluster.id,
             Cluster.label,
             Cluster.description,
             Item.source,
-            Item.status,
+            _card_status(saves),
             Item.est_minutes,
         )
         .join(ClusterMember, ClusterMember.cluster_id == Cluster.id)
-        .join(Item, Item.entity_id == ClusterMember.entity_id)
+        .join(main, main.c.entity_id == ClusterMember.entity_id)
+        .join(Item, Item.id == main.c.item_id)
+        .join(saves, saves.c.entity_id == ClusterMember.entity_id)
     ):
         topic = found.setdefault(
             cluster_id,
@@ -314,9 +401,8 @@ def topics(session: Session) -> list[Topic]:
 
 
 def overview(session: Session, model: str) -> Overview:
-    rows = session.execute(
-        _cards(_Flags.build(model)).order_by(Item.saved_at.desc(), Item.id.desc())
-    ).all()
+    cards = _card_table(model)
+    rows = session.execute(select(cards).order_by(cards.c.saved_at.desc(), cards.c.id.desc())).all()
     loose = [row for row in rows if row.ready and row.cluster_id is None]
     not_ready = [row for row in rows if not row.ready]
     waiting = Counter(_reading(row) for row in not_ready)
@@ -341,18 +427,9 @@ def _words(q: str | None) -> list[str]:
     return [word[:MAX_WORD_LENGTH] for word in (q or "").split()][:MAX_WORDS]
 
 
-def _matches(word: str) -> ColumnElement[bool]:
-    """Every word must appear somewhere in the title, summary, note, tags or link."""
+def _matches(haystack: ColumnElement[str], word: str) -> ColumnElement[bool]:
+    """Every word must appear somewhere in a save's title, summary, note, tags or link."""
     escaped = word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    haystack = func.concat_ws(
-        " ",
-        Item.title,
-        Entity.title,
-        Item.summary,
-        Item.why_saved,
-        func.array_to_string(Item.tags, " "),
-        Item.url,
-    )
     return haystack.ilike(f"%{escaped}%", escape="\\")
 
 
@@ -374,21 +451,22 @@ def list_items(
         found = next((t for t in topics(session) if t.id == topic), None)
         if found is None:
             return None
-    flags = _Flags.build(model)
-    where: list[ColumnElement[bool]] = [_matches(word) for word in _words(q)]
+    cards = _card_table(model)
+    c = cards.c
+    where: list[ColumnElement[bool]] = [_matches(c.haystack, word) for word in _words(q)]
     if topic is not None:
-        where.append(ClusterMember.cluster_id == topic)
+        where.append(c.cluster_id == topic)
     if place == "loose":
-        where += [flags.ready, ClusterMember.cluster_id.is_(None)]
+        where += [c.ready, c.cluster_id.is_(None)]
     elif place == "waiting":
-        where.append(~flags.ready)
+        where.append(~c.ready)
     status_where: list[ColumnElement[bool]] = []
     if status == "open":
-        status_where.append(Item.status.not_in(CLOSED))
+        status_where.append(c.open)
     elif status == "done":
-        status_where.append(Item.status == DONE)
-    source_where = [Item.source == source] if source else []
-    scope = _cards(flags).where(*where)
+        status_where.append(c.status == DONE)
+    source_where = [c.source == source] if source else []
+    scope = select(cards).where(*where)
 
     # Counts for the page's filters: each ignores its own filter and keeps the others.
     by_source = scope.where(*status_where).subquery()
@@ -402,22 +480,22 @@ def list_items(
     by_status = scope.where(*source_where).subquery()
     statuses = {"open": 0, "done": 0, "all": 0}
     minutes_left = 0
-    for item_status, count, minutes in session.execute(
+    for card_status, count, minutes in session.execute(
         select(by_status.c.status, func.count(), func.sum(by_status.c.est_minutes)).group_by(
             by_status.c.status
         )
     ):
         statuses["all"] += count
-        if item_status == DONE:
+        if card_status == DONE:
             statuses["done"] += count
-        if item_status not in CLOSED:
+        if card_status not in CLOSED:
             statuses["open"] += count
             minutes_left += minutes or 0
 
     order = (
-        (ClusterMember.score.desc().nulls_last(), Item.id)
+        (c.score.desc().nulls_last(), c.id)
         if topic is not None
-        else (Item.saved_at.desc(), Item.id.desc())
+        else (c.saved_at.desc(), c.id.desc())
     )
     chosen = scope.where(*status_where, *source_where)
     rows = session.execute(chosen.order_by(*order).limit(limit).offset(offset))
@@ -462,7 +540,7 @@ def topic_brief(session: Session, topic: int) -> TopicBrief | None:
                 ranks.c.rank,
             )
             .join(Entity, Entity.id == Item.entity_id)
-            .outerjoin(ranks, (ranks.c.item_id == Item.id) & (ranks.c.cluster_id == topic))
+            .outerjoin(ranks, (ranks.c.entity_id == Item.entity_id) & (ranks.c.cluster_id == topic))
             .where(Item.id.in_(cited))
         )
     ]
@@ -484,12 +562,25 @@ def topic_brief(session: Session, topic: int) -> TopicBrief | None:
 
 
 def cards(session: Session, model: str, item_ids: Iterable[int]) -> dict[int, Card]:
-    """The cards of these items, by id (ids with no item are left out)."""
+    """The card of each of these items' things, by the item id asked for.
+
+    Two saves of one thing get the same card. Ids with no item are left out.
+    """
     ids = list(item_ids)
     if not ids:
         return {}
-    rows = session.execute(_cards(_Flags.build(model)).where(Item.id.in_(ids)))
-    return {row.id: _card(row) for row in rows}
+    entity_of = dict(session.execute(select(Item.id, Item.entity_id).where(Item.id.in_(ids))).all())
+    table = _card_table(model)
+    rows = session.execute(select(table).where(table.c.entity_id.in_(set(entity_of.values()))))
+    by_entity = {row.entity_id: _card(row) for row in rows}
+    return {
+        item_id: by_entity[entity_id]
+        for item_id, entity_id in entity_of.items()
+        if entity_id in by_entity
+    }
+
+
+# ---------------------------------------------------------------------------- writing
 
 
 def set_status(
@@ -501,24 +592,32 @@ def set_status(
     actor: str,
     note: str | None = None,
 ) -> Card | None:
-    """Change one item's status and log a `status_changed` event. None if there is no such item.
+    """Mark the thing this item is a save of, i.e. every save of it (D49). None if no such item.
 
-    Setting the status it already has changes nothing and logs nothing. `note` (from the MCP
-    tool) is kept in the event only; it never overwrites the item's why_saved.
+    Each save that changes logs its own `status_changed` event; a save that already has the
+    status is left alone. `note` (from the MCP tool) is kept in the events only; it never
+    overwrites a save's why_saved.
     """
-    current = session.execute(
-        select(Item.status, Item.entity_id).where(Item.id == item_id).with_for_update()
-    ).one_or_none()
-    if current is None:
+    entity_id = session.scalar(select(Item.entity_id).where(Item.id == item_id))
+    if entity_id is None:
         return None
-    if current.status != str(status):
-        session.execute(update(Item).where(Item.id == item_id).values(status=str(status)))
+    saves = session.execute(
+        select(Item.id, Item.status)
+        .where(Item.entity_id == entity_id)
+        .order_by(Item.id)
+        .with_for_update()
+    ).all()
+    for save_id, current in saves:
+        if current == str(status):
+            continue
+        session.execute(update(Item).where(Item.id == save_id).values(status=str(status)))
         record_event(
             session,
             EventType.STATUS_CHANGED,
             actor=actor,
-            item_id=item_id,
-            entity_id=current.entity_id,
-            payload={"from": current.status, "to": str(status)} | ({"note": note} if note else {}),
+            item_id=save_id,
+            entity_id=entity_id,
+            payload={"from": current, "to": str(status)} | ({"note": note} if note else {}),
         )
-    return _card(session.execute(_cards(_Flags.build(model)).where(Item.id == item_id)).one())
+    session.flush()
+    return cards(session, model, [item_id])[item_id]

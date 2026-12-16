@@ -132,6 +132,17 @@
     return SOURCES[name] || SOURCES.manual;
   }
 
+  // "a", "a and b", "a, b and c"
+  function andList(words) {
+    return words.length > 1 ? `${words.slice(0, -1).join(', ')} and ${words.at(-1)}` : words[0] || '';
+  }
+
+  // One card per thing (D49): where its saves came from, when there were several
+  function savedFrom(c) {
+    const names = c.sources.map((s) => (s === 'manual' ? 'Kipple' : sourceOf(s).from));
+    return names.length > 1 ? `Saved from ${andList(names)}` : null;
+  }
+
   function toneOf(id) {
     return TONES[(((id - 1) % TONES.length) + TONES.length) % TONES.length];
   }
@@ -820,6 +831,7 @@
     const tone = c.topic_id ? ` tone-${toneOf(c.topic_id)}` : '';
     li.className = `item${tone}${done ? ' is-done' : ''}`;
     const meta = [where, c.minutes ? duration(c.minutes) : null].filter(Boolean);
+    const from = savedFrom(c);
     fill(li,
       h('div', { class: 'item-side' },
         checkButton(li, c, opts),
@@ -832,6 +844,7 @@
           String(c.topic_id) !== opts.ctx.topic && c.topic_id
             ? h('a', { class: 'topic-link', href: listHash({ topic: c.topic_id }) }, c.topic_label || 'Topic')
             : null,
+          from ? h('span', { class: 'flag' }, from) : null,
           plain || READING[c.reading]
             ? h('span', { class: 'flag' }, plain ? PLAIN_VIDEO_FLAG : READING[c.reading])
             : null,
@@ -853,7 +866,7 @@
             h('p', { class: 'key-text' }, parts.key.text))
           : null,
         parts ? parts.rest.map((line) => h('p', { class: 'useful' }, line)) : null,
-        c.note ? h('p', { class: 'your-note' }, h('strong', {}, 'Your note: '), c.note) : null,
+        c.notes.map((note) => h('p', { class: 'your-note' }, h('strong', {}, 'Your note: '), note)),
         c.tags.length && !plain
           ? h('ul', { class: 'tags', 'aria-label': 'Tags' },
             c.tags.map((tag) => h('li', {}, h('a', { href: listHash({ q: tag }) }, `#${tag}`))))

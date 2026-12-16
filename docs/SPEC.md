@@ -10,9 +10,10 @@ local web page shows the library (D39, redesigned D40). **Phase 4 (topic briefs)
 written by Groq's free gpt-oss-120b (D42, D43) and shown on each topic's page. **Phase 5 (MCP
 server) complete**: Claude Code can search the library, read briefs, mark items and save links
 or notes (D44, D45). **Phase 6 (the librarian) started**: the "Save to Kipple" Chrome extension
-is built (D46, D47); merging saves of the same thing is decided (D48, D49), not built. Licence:
-AGPL-3.0 (D50). "Going online" is proposed, not decided (§14 #14).
-Last updated 2026-12-14.
+is built (D46, D47), and so is merging saves that lead to the same page, with one card per thing
+(D48, D49, D52; `kipple merge`). Licence: AGPL-3.0 (D50). "Going online" is proposed, not
+decided (§14 #14).
+Last updated 2026-12-16.
 
 This document captures the plan. Everything marked **(user)** came from the original brief or a
 direct answer. Everything marked **(default)** is a choice made while implementing that the user
@@ -205,7 +206,7 @@ Event types defined so far:
 | `cluster_joined` | `kipple cluster --incremental` placed a new entity | cluster_id, similarity, needed |
 | `status_changed` | an item's status changed, e.g. "Mark as done" on the web page (D39) or `mark_status` from Claude Code (D45) | from, to, note (the user's words, MCP only, when given) |
 | `brief_generated` | `kipple briefs` saved a topic brief (Phase 4) | brief_id, cluster_id, label, reason (new, grew, asked), model, prompt_version, items, shown, cache_hit, input_tokens, output_tokens, dropped (points left out because they cited no listed item) |
-| `entity_merged` | Phase 6+ | to be defined with its phase |
+| `entity_merged` | the librarian joined two things that lead to the same page (D48, D52): by the worker after reading a link, or by `kipple merge`. `entity_id` is the survivor, `item_id` the save that was being read (worker only) | merged (the entity that became a tombstone), into, page, items (the saves moved over) |
 
 Source-specific metadata lives in the `captured` payload rather than a new `items` column
 **(default)**. If the librarian needs to query it often, promote it to an `items.source_meta jsonb`
@@ -499,7 +500,7 @@ Sample data **(user)**: synthetic Chrome/YouTube fixtures now; real exports go i
 | 4 | Synthesized briefs per cluster; Groq gpt-oss-120b, free (user, D42; scoped below) | complete; all 9 topics briefed 2026-12-12/13 (D43) |
 | 5 | MCP server (official SDK v2), stdio for Claude Code (user, D44; scoped below) | complete 2026-12-13; connected to Claude Code and checked on real data (D45) |
 | UI | Local web page: topics, lists, word search, mark as done, save a link (user, D39) | complete 2026-12-07; redesigned 2026-12-08 (D40) |
-| 6 | **Librarian (user, D46):** merge saves only when the link is the same; a "Save to Kipple" Chrome extension for every site, claude.ai chats included. Still proposed: stale-item follow-ups, weekly "what I learned" notes (§14 #15) | chosen 2026-12-14; the extension is built (D47) and checked in a real Chrome; the rest is open |
+| 6 | **Librarian (user, D46):** merge saves only when the link is the same; a "Save to Kipple" Chrome extension for every site, claude.ai chats included. Still proposed: stale-item follow-ups, weekly "what I learned" notes (§14 #15) | chosen 2026-12-14; the extension is built (D47) and checked in a real Chrome; merging and one card per thing built 2026-12-16 (D48, D49, D52); the rest is open |
 | Online | **Kipple for other people (user idea, 2026-12-13):** hosted, Google login, the page fitted to phones and installable, saving with no effort (a Chrome extension, the phone's share menu, "save this chat" from claude.ai as a connector), pricing. See §14 #14 | proposed; decide after Phase 5 |
 
 ### Phases 3–5 as scoped by the user (2026-11-29)
@@ -743,6 +744,7 @@ re-run of item 2 was a cache hit. Observation for tuning: an empty chat yields g
 | D49 | What a merge looks like (user, 2026-12-14): the page and Claude Code show **one card per thing** (entity), saying where it was saved from ("Saved from YouTube and Chrome"); the user's notes from every save are kept; marking it done, or to do again, applies to every save of it. Items stay one row per save underneath | user |
 | D50 | Licence: **GNU AGPL-3.0** (user, 2026-12-14), so the project is open source and anyone may self-host it, while anyone who runs a changed copy as an online service must publish their changes; the plan is to earn from a hosted version. The SPDX id is `AGPL-3.0-only` (default: later licence versions need a deliberate choice). The fonts keep their own SIL Open Font License | user; default (`-only`) |
 | D51 | Renamed **Curio → Kipple**, tagline "Read later, now." (user, 2026-12-14). "Curio" is also a paid Mac notes app by Zengobi, a trademark risk once Kipple is sold. Names checked and dropped that day: Unpile, Tsundoku, Dogear, Lector, Shelve, Backlog Brain, Laterbase, Pith, Yomu, Steep, PileX (a well-known piles medicine), Kipp (a notes app), Now (ServiceNow's registered mark). Kipple is Philip K. Dick's word for the useless things that pile up by themselves. Renamed everywhere users see it: the page, the extension ("Save to Kipple"), the MCP server (`kipple`), the CLI command (`backlog` → `kipple`, superseding D23), the docs and the GitHub repo. Kept on purpose: the Python package `backlog_brain`, the database and Docker names (`backlog`, `backlog-brain`; Docker names the data volume after the project, so renaming it would hide the saved library) | user; default (what is kept) |
+| D52 | Merging as built (plan approved by the user, 2026-12-16; `librarian.py`). **Where:** the worker, after it reads a link, joins every thing that leads to the same page (`merge_same_page`); `kipple merge` (`--dry-run` to preview) does the same for what was read before. Free: no AI, no network, only the addresses the worker stored. **Which page a save stands for** (`landing_page`): where its link ended up, unless that ended in an HTTP error, or on a site's front page (also `/en`, `/home`, any query) or a sign-in, consent or paywall page (path words like `login`, `authwall`, `consent`, `subscribe`; hosts like `accounts.`), because dead links and paywalls end there and would glue different articles together; then its own link. **Two short links to the same page merge** even when the page itself was never saved. **The survivor** is the thing saved under the page's own address, else the oldest; the merged entity becomes a tombstone (`merged_into_id`, older tombstones re-pointed), its saves move over, and its embedding and topic move only when the survivor has none. **The card** follows its main save: the oldest one Kipple could read, else the oldest; it gives the title, summary, tags, minutes and kind, and the home page counts and source filters use that kind, so nothing is counted twice. "N saved" counts things. **Status:** a thing is to do while any of its saves is, done when none is to do and one is done; marking it applies to every save, one `status_changed` event per save that changed. Search by Claude filters by the whole thing's status. On 2026-12-16, `kipple merge --dry-run` on the real library found nothing to merge | user (plan); default (details) |
 
 ## 14. Open questions
 
@@ -788,8 +790,8 @@ re-run of item 2 was a cache hit. Observation for tuning: an empty chat yields g
     access to Watch Later since 2016; X charges for its API; claude.ai connectors reach the server
     from Anthropic's cloud, so it must be public, with OAuth or a fixed header (the free plan
     allows one custom connector).
-15. **Phase 6 details** (D46, raised 2026-12-14). Decided: short links and redirects (D48), what
-    a merge looks like (D49), not built yet. Not decided: are the other proposed librarian jobs
+15. **Phase 6 details** (D46, raised 2026-12-14). Decided and built: short links and redirects
+    (D48), what a merge looks like (D49), the details (D52). Not decided: are the other proposed librarian jobs
     (stale-item reminders, weekly "what I learned" notes) in? Should `kipple serve` start by
     itself with Windows, so the extension's saves never wait? (The extension itself: D47.)
 16. **Outside contributions** (raised 2026-12-14, with D50). As the only author the user can sell

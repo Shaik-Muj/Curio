@@ -209,7 +209,9 @@ def _eligible(model: str) -> Select:
         .where(
             Entity.merged_into_id.is_(None),
             Item.enriched_at.is_not(None),
-            func.btrim(func.coalesce(Item.raw_content, ""), " \n\r\t") != "",
+            # Blank text is never stored (capture and the worker store NULL instead), and a NULL
+            # check doesn't read every transcript: the page runs this on every load.
+            Item.raw_content.is_not(None),
         )
         .order_by(Entity.id, Item.id)
     )

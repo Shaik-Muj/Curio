@@ -222,7 +222,7 @@ docs/SPEC.md         the plan and every decision
 - [x] Local web page
 - [x] MCP server for Claude Code
 - [x] Chrome extension, including whole claude.ai chats
-- [ ] One card per thing: saves of the same link become one, short links and redirects included
+- [x] One card per thing: saves of the same link become one, short links and redirects included
 - [ ] Gentle reminders about old saves, and a weekly "what I learned" note
 - [ ] A hosted version: sign in with Google, use it on your phone, save from claude.ai directly
 

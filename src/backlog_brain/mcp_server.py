@@ -94,8 +94,13 @@ class ItemCard(BaseModel):
     minutes: int | None = Field(description="Estimated minutes to read or watch")
     topic_id: int | None
     topic: str | None
-    saved_on: date
-    your_note: str | None = Field(description="The user's own words on why they saved it")
+    saved_on: date = Field(description="When it was first saved")
+    saved_from: list[str] = Field(
+        description="Every place it was saved from; one card even when saved more than once"
+    )
+    your_notes: list[str] = Field(
+        description="The user's own words on why they saved it, one per save that had a note"
+    )
 
 
 class SearchHit(ItemCard):
@@ -200,7 +205,8 @@ def _card_fields(card: library.Card) -> dict[str, Any]:
         "topic_id": card.topic_id,
         "topic": card.topic_label,
         "saved_on": card.saved_at.date(),
-        "your_note": card.note,
+        "saved_from": [KINDS.get(source, source) for source in card.sources],
+        "your_notes": card.notes,
     }
 
 
@@ -401,19 +407,21 @@ def build_server(
             str | None, Field(description="Optional: the user's words about it, kept in history")
         ] = None,
     ) -> StatusChange:
-        """Mark a saved item as done, to do again, or archived. Only when the user asks."""
+        """Mark a saved item as done, to do again, or archived. Only when the user asks.
+
+        If the same thing was saved more than once, every save of it is marked."""
         with _database(), session_factory.begin() as session:
-            before = session.scalar(select(Item.status).where(Item.id == item_id))
+            before = library.cards(session, model, [item_id]).get(item_id)
             card = library.set_status(
                 session, model, item_id, STATUS_IN[status], actor=ACTOR, note=note
             )
-        if card is None:
+        if card is None or before is None:
             raise ToolError(f"There is no item {item_id}.")
         return StatusChange(
             item_id=card.id,
             title=card.title,
             status=_status(card.status),
-            changed=before != card.status,
+            changed=before.status != card.status,
         )
 
     @server.tool(annotations=WRITES)

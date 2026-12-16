@@ -124,7 +124,8 @@ def test_search_returns_cards_best_first(server, shelf: Shelf) -> None:
     assert first["kind"] == "Chrome bookmark"
     assert first["status"] == "to do"
     assert first["topic"] == "Agents"
-    assert first["your_note"] == "for the talk"
+    assert first["your_notes"] == ["for the talk"]
+    assert first["saved_from"] == ["Chrome bookmark"]
     assert first["matched"] == "both"
     assert results[1]["kind"] == "YouTube video"
     assert found["note"] is None
@@ -261,7 +262,7 @@ def test_add_to_backlog_saves_a_note_without_a_link(server, db: Engine) -> None:
     assert data(call(server, "add_to_backlog", args))["created"] is False  # same note again
 
     card = data(call(server, "get_item", {"item_id": item}))
-    assert (card["kind"], card["url"], card["your_note"]) == ("Note", None, "revisit")
+    assert (card["kind"], card["url"], card["your_notes"]) == ("Note", None, ["revisit"])
 
 
 @pytest.mark.parametrize(

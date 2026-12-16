@@ -18,8 +18,9 @@ complete** (D42, D43): Groq's free gpt-oss-120b writes one brief per topic; the 
 `kipple mcp` by itself (registered once at local scope, see SPEC §12). "Going online" (hosting,
 Google login, sharing from phone and Chrome, a claude.ai connector, pricing; SPEC §14 #14) is
 only proposed: ask before starting it. **Phase 6 (the librarian) has started** (D46: merge only
-same-link saves). Its first part, the **"Save to Kipple" Chrome extension** (`extension/`, D47), is
-built and was checked in a real Chrome; the rest is open (SPEC §14 #15).
+same-link saves). Built: the **"Save to Kipple" Chrome extension** (`extension/`, D47, checked in a
+real Chrome) and **merging saves that lead to the same page, with one card per thing** (D48, D49,
+D52; `librarian.py`, `kipple merge`). The rest is open (SPEC §14 #15).
 
 ## Environment (Windows machine, PowerShell 5.1)
 
@@ -63,6 +64,8 @@ uv run kipple cluster --dry-run           # preview topic groups: free, saves no
 uv run kipple cluster                     # rebuild and name the groups (Haiku, cached)
 uv run kipple cluster --incremental       # place new items into existing groups (free)
 uv run kipple clusters --items            # list groups and what is in them
+uv run kipple merge --dry-run             # saves that lead to the same page: free preview
+uv run kipple merge                       # merge them (the worker also does it as it reads)
 uv run kipple briefs --dry-run            # which topic briefs would be written: free, sends nothing
 uv run kipple briefs                      # write missing/out-of-date briefs (Groq free plan)
 uv run kipple briefs --topic 4            # rewrite one topic's brief now (--all: every topic)
@@ -96,7 +99,10 @@ src/backlog_brain/
   stats.py       counts for `kipple stats`
   api.py         FastAPI app factory: POST /capture, GET /healthz, the page (GET /, /static) and
                  /api/* for it; only local host names, cross-site browser writes refused (D39)
-  library.py     web page read side: overview(), list_items() (+ a topic's brief), set_status()
+  library.py     web page read side: one card per thing (entity, D49): overview(), list_items()
+                 (+ a topic's brief), cards(), set_status() (marks every save of the thing)
+  librarian.py   Phase 6: landing_page() (pure), merge_same_page() for the worker, find_merges()
+                 + apply() for `kipple merge`, merge() (entity tombstones, D48, D52)
   web/           the page: index.html, app.css, app.js (plain JS, no build step), fonts/ (OFL)
   cli.py         Typer app `kipple`
   importers/     pure parsers (file -> ImportRecord) + run_import() driver
@@ -136,6 +142,13 @@ the MCP tool `add_to_backlog -> capture()`, or the extension's `POST /api/save -
   never overwrite, never enqueue a second enrich job. The one exception is Claude chats
   (`refresh_from_source=True`, SPEC D20): a *newer* export replaces title and raw_content and
   re-queues enrichment; user-owned fields (why_saved, status) are never overwritten.
+- One thing, many saves (D46, D48, D49, D52): entities are merged **only** when saves lead to the
+  same page (same link, or a short link/redirect the worker followed), never by title or topic.
+  Merge only through `librarian.merge()` (tombstone + `entity_merged` event); never delete an
+  entity. A redirect to a front page, sign-in or paywall page is not "the same page". Anything
+  the user sees is one card per entity (`library`), its status covers every save, and
+  `set_status` marks every save. Blank text is never stored (NULL instead), so "has text" is a
+  NULL check: don't add `btrim(raw_content)` to page queries, it reads every transcript.
 - `events` is append-only (a DB trigger rejects UPDATE/DELETE). Event types are snake_case past
   tense (`captured`, `status_changed`); payloads are JSON objects; `actor` says who did it.
 - Background work only via `jobs.enqueue()` with a `dedupe_key`. No threads or Redis.

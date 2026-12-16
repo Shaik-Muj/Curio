@@ -18,7 +18,7 @@ from sqlalchemy import func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session, sessionmaker
 
-from backlog_brain import jobs
+from backlog_brain import jobs, librarian
 from backlog_brain.capture import IMPORT_JOB_PRIORITY
 from backlog_brain.config import Settings
 from backlog_brain.embeddings import Embedder, SentenceTransformerEmbedder
@@ -298,7 +298,10 @@ def _save_fetch(
             payload=meta | {"filled": filled},
         )
         session.flush()
-        return _snapshot(item)
+        # Now that the final address is known: one thing per page (D48). The item may move to
+        # another entity, so the snapshot is taken afterwards.
+        librarian.merge_same_page(session, item.id, actor=actor)
+        return _snapshot(session.get_one(Item, snap.id))
 
 
 def _save_card(

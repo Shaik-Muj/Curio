@@ -14,11 +14,12 @@ from rich.console import Console
 from rich.markup import escape
 from rich.panel import Panel
 from rich.table import Table
+from sqlalchemy import func, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from backlog_brain import briefs as topic_briefs
-from backlog_brain import clustering, jobs
+from backlog_brain import clustering, jobs, librarian
 from backlog_brain.config import Settings, get_settings
 from backlog_brain.db import make_engine, make_session_factory
 from backlog_brain.enrich import (
@@ -42,7 +43,7 @@ from backlog_brain.importers import (
 )
 from backlog_brain.importers.chrome import all_folders, read_bookmarks
 from backlog_brain.llm import EnrichmentError, LLMAuthError
-from backlog_brain.models import Cluster, ItemStatus, JobStatus, Source
+from backlog_brain.models import Cluster, Item, ItemStatus, JobStatus, Source
 from backlog_brain.stats import collect_stats
 from backlog_brain.worker import WorkerStoppedError, run_worker
 
@@ -530,6 +531,58 @@ def clusters(
             _print_titles(row.titles)
         console.print(f"\n[bold]Ungrouped[/bold] ({len(result.ungrouped)} items)")
         _print_titles(result.ungrouped)
+
+
+@app.command("merge")
+def merge_command(
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Only show what would be merged; change nothing.")
+    ] = False,
+) -> None:
+    """Make saves that lead to the same page one thing (free: no AI, no internet).
+
+    The worker already does this for every link it reads. This checks what was saved before,
+    using the addresses the worker found then. A link that only reaches a site's front page or
+    a sign-in page is never merged.
+    """
+    with _session() as session:
+        planned = librarian.find_merges(session)
+        for plan in planned:
+            _print_merge(session, plan, dry_run)
+        if planned and not dry_run:
+            librarian.apply(session, planned)
+        multi, tombstones = librarian.counts(session)
+    joined = sum(len(plan.merged) for plan in planned)
+    if not planned:
+        console.print("Nothing to merge: no two saves lead to the same page.")
+    elif dry_run:
+        console.print(
+            f"\n[bold]{joined}[/bold] would be merged.   "
+            "[yellow]preview only, nothing saved[/yellow]"
+        )
+    else:
+        console.print(f"\n[green]{joined} merged.[/green]")
+    console.print(
+        f"[dim]{multi} thing(s) saved more than once; {tombstones} merged so far[/dim]",
+        highlight=False,
+    )
+
+
+def _print_merge(session: Session, plan: librarian.Planned, dry_run: bool) -> None:
+    entities = [plan.survivor, *plan.merged]
+    saves = session.execute(
+        select(Item.entity_id, Item.id, Item.source, func.coalesce(Item.title, Item.url))
+        .where(Item.entity_id.in_(entities))
+        .order_by(Item.id)
+    ).all()
+    console.print(f"\n[bold]Same page[/bold] {_text(plan.page, '')}", highlight=False)
+    for entity_id in entities:
+        verb = "keep " if entity_id == plan.survivor else ("join " if dry_run else "joined")
+        for _, item_id, source, title in (s for s in saves if s.entity_id == entity_id):
+            console.print(
+                f"   {verb} #{item_id} {_text(title, '(no title)')} [dim]({source})[/dim]",
+                highlight=False,
+            )
 
 
 _GROQ_HELP = (
